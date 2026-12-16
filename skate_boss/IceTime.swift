@@ -1,0 +1,184 @@
+//
+//  IceTime.swift
+//  skate_boss
+//
+//  How much of each hockey workout was on the ice, and the total.
+//
+
+import Foundation
+
+// One hockey workout from Apple Health
+struct Skate {
+    // best first: when two apps recorded the same skate, the lower one is kept
+    enum Source: Int {
+        case tapeToTape, hockeyTracker, estimate
+    }
+
+    let start: Date
+    let end: Date
+    let iceSeconds: TimeInterval
+    let source: Source
+
+    // A workout without shift times counts as half ice, half bench
+    static let estimatedShare = 0.5
+
+    // duration: the workout's length without its pauses
+    init(start: Date, end: Date, duration: TimeInterval, metadata: [String: Any]) {
+        self.start = start
+        self.end = end
+        // an app that found no shifts at all says nothing about the ice time
+        if let ice = Self.tapeToTapeIce(metadata), ice > 0 {
+            iceSeconds = min(ice, duration)
+            source = .tapeToTape
+        }
+        else if let ice = Self.hockeyTrackerIce(metadata), ice > 0 {
+            iceSeconds = min(ice, duration)
+            source = .hockeyTracker
+        }
+        else {
+            iceSeconds = duration * Self.estimatedShare
+            source = .estimate
+        }
+    }
+
+    // Tape to Tape saves the total of its shifts
+    static func tapeToTapeIce(_ metadata: [String: Any]) -> TimeInterval? {
+        (metadata["ShiftTimeIceSeconds"] as? NSNumber)?.doubleValue
+    }
+
+    // Hockey Tracker saves its own JSON, with every shift. It isn't documented, so it may change.
+    static func hockeyTrackerIce(_ metadata: [String: Any]) -> TimeInterval? {
+        guard let text = metadata["hockeyTrackerMetadata"] as? String,
+              let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let shifts = json["shifts"] as? [[String: Any]] else {
+            return nil
+        }
+        return shifts.reduce(0) { total, shift in
+            guard let start = (shift["startTime"] as? NSNumber)?.doubleValue,
+                  let end = (shift["endTime"] as? NSNumber)?.doubleValue else {
+                return total
+            }
+            return total + max(0, end - start)
+        }
+    }
+
+    // The same skate recorded twice: they share at least half of the shorter one
+    func isSameSkate(as other: Skate) -> Bool {
+        let shared = min(end, other.end).timeIntervalSince(max(start, other.start))
+        let shorter = min(end.timeIntervalSince(start), other.end.timeIntervalSince(other.start))
+        return shared > 0 && shared >= shorter / 2
+    }
+}
+
+// Ice time added up over some stretch of time
+struct IceTime: Equatable {
+    var sessions = 0
+    var seconds: TimeInterval = 0
+    // sessions without shift times, counted at half their length
+    var estimated = 0
+
+    init() { }
+
+    init(skates: [Skate]) {
+        var kept: [Skate] = []
+        // best source first, then the longest, so those win over their duplicates
+        let ranked = skates.sorted {
+            $0.source == $1.source
+                ? $0.end.timeIntervalSince($0.start) > $1.end.timeIntervalSince($1.start)
+                : $0.source.rawValue < $1.source.rawValue
+        }
+        for skate in ranked where !kept.contains(where: { $0.isSameSkate(as: skate) }) {
+            kept.append(skate)
+        }
+        sessions = kept.count
+        seconds = kept.reduce(0) { $0 + $1.iceSeconds }
+        estimated = kept.filter { $0.source == .estimate }.count
+    }
+
+    // "50 minutes", "5½ hours", "16 hours": half hours only while they matter
+    var durationText: String {
+        let minutes = Int((seconds / 60).rounded())
+        if minutes < 60 {
+            return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+        }
+        let hours = seconds / 3600
+        if hours >= 9.75 {
+            return "\(Int(hours.rounded())) hours"
+        }
+        let halves = Int((hours * 2).rounded())
+        if halves == 2 {
+            return "1 hour"
+        }
+        return "\(halves / 2)\(halves % 2 == 1 ? "½" : "") hours"
+    }
+
+    var sessionsText: String {
+        sessions == 1 ? "1 session" : "\(sessions) sessions"
+    }
+}
+
+// "Sharpened 3 weeks ago", by calendar days
+func sharpenedText(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                       to: calendar.startOfDay(for: now)).day ?? 0
+    switch days {
+    case ...0:
+        return "Sharpened today"
+    case 1:
+        return "Sharpened yesterday"
+    case 2..<14:
+        return "Sharpened \(days) days ago"
+    default:
+        return "Sharpened \(days / 7) weeks ago"
+    }
+}
+
+// A day the skates were sharpened, and the skates on it: was it before or after each one?
+// Choice 0 is before the first, 1 before the second, and so on; the last is after all of them.
+struct SharpenDay {
+    let start: Date
+    // start and end of each skate that day, in order; one recorded by two apps is there once
+    let skates: [(start: Date, end: Date)]
+    private let nextDay: Date
+
+    init(day: Date, skates all: [Skate], calendar: Calendar = .current) {
+        start = calendar.startOfDay(for: day)
+        nextDay = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86400)
+        var groups: [[Skate]] = []
+        for skate in all.sorted(by: { $0.start < $1.start }) where skate.start >= start && skate.start < nextDay {
+            if let same = groups.firstIndex(where: { $0.contains { $0.isSameSkate(as: skate) } }) {
+                groups[same].append(skate)
+            }
+            else {
+                groups.append([skate])
+            }
+        }
+        skates = groups.map { group in (group[0].start, group.map(\.end).max() ?? group[0].end) }
+    }
+
+    // the moment to count from; a skate that starts right then counts
+    func date(for choice: Int) -> Date {
+        if choice <= 0 || skates.isEmpty {
+            return start
+        }
+        if choice < skates.count {
+            return skates[choice].start
+        }
+        // a late game can end the next day, but the sharpening stays on this one
+        return min(skates[skates.count - 1].end, nextDay.addingTimeInterval(-1))
+    }
+
+    func choice(for date: Date) -> Int {
+        skates.filter { $0.start < date }.count
+    }
+
+    func label(for choice: Int) -> String {
+        if skates.count == 1 {
+            return choice == 0 ? "Before skating" : "After skating"
+        }
+        if choice < skates.count {
+            return "Before the \(skates[choice].start.formatted(date: .omitted, time: .shortened)) skate"
+        }
+        return skates.count == 2 ? "After both" : "After all \(skates.count)"
+    }
+}

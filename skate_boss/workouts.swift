@@ -9,8 +9,7 @@ import Foundation
 import HealthKit
 
 final class WorkoutsModel: ObservableObject {
-    @Published var numWorkouts: Int = 0
-    @Published var workoutTotalSeconds: Int = 0
+    @Published var iceTime = IceTime()
     @Published var initialized = false
     @Published var noData = false
     // why there's nothing to show yet, when Health can't be read
@@ -18,25 +17,21 @@ final class WorkoutsModel: ObservableObject {
 
     private let healthStore = HKHealthStore()
 
-    // "1 day, 3 hours, 20 minutes"
-    var durationText: String {
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .full
-        formatter.allowedUnits = [.day, .hour, .minute]
-        // whole minutes only, and no "0 days" in front
-        let minutes = workoutTotalSeconds / 60
-        return formatter.string(from: TimeInterval(minutes * 60)) ?? "\(minutes) minutes"
+    #if DEBUG
+    // sample skates for App Store screenshots: one every 1.7 days, 25 minutes of ice each
+    static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
+    private func demoSkates(since: Date?) -> [Skate] {
+        (0..<40).map { Date().addingTimeInterval(-86400 * (0.5 + 1.7 * Double($0))) }
+            .filter { $0 >= since ?? .distantPast }
+            .map { Skate(start: $0, end: $0.addingTimeInterval(67 * 60), duration: 67 * 60,
+                         metadata: ["ShiftTimeIceSeconds": 25 * 60]) }
     }
-
-    func update(since: Date?) {
-        self.getWorkouts(since: since)
-    }
+    #endif
 
     func getWorkouts(since: Date?) {
         #if DEBUG
-        // sample numbers for App Store screenshots
-        if ProcessInfo.processInfo.arguments.contains("-demo") {
-            show(count: 14, seconds: 15 * 3600 + 40 * 60, noData: false)
+        if Self.demo {
+            show(IceTime(skates: demoSkates(since: since)), noData: false)
             return
         }
         #endif
@@ -60,15 +55,37 @@ final class WorkoutsModel: ObservableObject {
                     """)
                 return
             }
-            self.queryHockey(since: since)
+            self.queryHockey(since: since) { skates in
+                guard let skates = skates else {
+                    self.fail("Skate Boss couldn't read your workouts from Apple Health.")
+                    return
+                }
+                if skates.isEmpty {
+                    self.checkForAnyWorkouts()
+                }
+                else {
+                    self.show(IceTime(skates: skates), noData: false)
+                }
+            }
         }
     }
 
-    // Health picks out the hockey, so other workouts never crowd it out
-    private func queryHockey(since: Date?) {
+    // The skates since another date, without changing what's shown; nil if Health can't say
+    func skates(since: Date) async -> [Skate]? {
+        #if DEBUG
+        if Self.demo { return demoSkates(since: since) }
+        #endif
+        return await withCheckedContinuation { continuation in
+            queryHockey(since: since) { continuation.resume(returning: $0) }
+        }
+    }
+
+    // Skates that started after the sharpening. Health picks out the hockey, so other
+    // workouts never crowd it out.
+    private func queryHockey(since: Date?, completion: @escaping ([Skate]?) -> Void) {
         var predicates = [HKQuery.predicateForWorkouts(with: .hockey)]
         if let since = since {
-            predicates.append(HKQuery.predicateForSamples(withStart: since, end: nil))
+            predicates.append(HKQuery.predicateForSamples(withStart: since, end: nil, options: .strictStartDate))
         }
         let query = HKSampleQuery(sampleType: HKObjectType.workoutType(),
                                   predicate: NSCompoundPredicate(andPredicateWithSubpredicates: predicates),
@@ -76,16 +93,12 @@ final class WorkoutsModel: ObservableObject {
                                   sortDescriptors: nil) { (_, samples, error) in
             guard let workouts = samples as? [HKWorkout] else {
                 print("Error retrieving workouts: \(error?.localizedDescription ?? "Unknown error")")
-                self.fail("Skate Boss couldn't read your workouts from Apple Health.")
+                completion(nil)
                 return
             }
-            let seconds = Int(workouts.reduce(0) { $0 + $1.duration })
-            if workouts.isEmpty {
-                self.checkForAnyWorkouts()
-            }
-            else {
-                self.show(count: workouts.count, seconds: seconds, noData: false)
-            }
+            completion(workouts.map {
+                Skate(start: $0.startDate, end: $0.endDate, duration: $0.duration, metadata: $0.metadata ?? [:])
+            })
         }
         healthStore.execute(query)
     }
@@ -95,15 +108,14 @@ final class WorkoutsModel: ObservableObject {
     private func checkForAnyWorkouts() {
         let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: nil, limit: 1,
                                   sortDescriptors: nil) { (_, samples, _) in
-            self.show(count: 0, seconds: 0, noData: samples?.isEmpty ?? false)
+            self.show(IceTime(), noData: samples?.isEmpty ?? false)
         }
         healthStore.execute(query)
     }
 
-    private func show(count: Int, seconds: Int, noData: Bool) {
+    private func show(_ iceTime: IceTime, noData: Bool) {
         DispatchQueue.main.async {
-            self.numWorkouts = count
-            self.workoutTotalSeconds = seconds
+            self.iceTime = iceTime
             self.noData = noData
             self.problem = nil
             self.initialized = true

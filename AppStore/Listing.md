@@ -30,12 +30,12 @@ How long since you sharpened your skates? Skate Boss counts it in ice time, not 
 Tell it when your skates were last sharpened. It adds up the hockey workouts in Apple Health since then and shows your hours and sessions.
 
 • Nothing to log: it uses the hockey workouts you already record, for example on an Apple Watch
-• Just sharpened? Set the new date and the count starts again
+• Just sharpened? One tap and the count starts again
 • No account, no ads, no tracking
 
 Skate Boss reads your workouts from Apple Health, with your permission. They stay on your iPhone, and it never changes your Health data.
 
-Only workouts recorded as Hockey are counted.
+Only workouts recorded as Hockey are counted. Those from Tape to Tape and Hockey Tracker use their shift times; for others, half the workout is counted as ice time.
 <!-- /field -->
 
 ## Keywords (100)
@@ -67,5 +67,5 @@ HEALTHKIT: the app asks to read workouts, and uses them only to show this total 
 TO TRY IT: without any workouts in Health, the app shows "No hockey workouts found." To add one:
 1. In the Health app, find Workouts, tap Add Data, choose Hockey, and set a start and end time in the past few days.
 2. Open Skate Boss and allow it to read workouts.
-3. Tap Edit Sharpen Time, choose a date before that workout, and tap Update. The app shows the hours and the number of sessions since then.
+3. Tap Pick a Date, choose a day before that workout, and tap Save. The app shows the hours and the number of sessions since then.
 <!-- /field -->
