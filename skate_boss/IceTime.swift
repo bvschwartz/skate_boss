@@ -182,3 +182,49 @@ struct SharpenDay {
         return skates.count == 2 ? "After both" : "After all \(skates.count)"
     }
 }
+
+// From one sharpening to the next, or until now for the newest
+struct SharpeningSpan: Identifiable {
+    let sharpening: Sharpening
+    let isCurrent: Bool
+    let iceTime: IceTime
+    var id: Date { sharpening.date }
+
+    // newest first
+    static func all(_ sharpenings: [Sharpening], skates: [Skate]) -> [SharpeningSpan] {
+        let sorted = sharpenings.sorted { $0.date > $1.date }
+        return sorted.enumerated().map { index, sharpening in
+            let next = index == 0 ? Date.distantFuture : sorted[index - 1].date
+            let during = skates.filter { $0.start >= sharpening.date && $0.start < next }
+            return SharpeningSpan(sharpening: sharpening, isCurrent: index == 0, iceTime: IceTime(skates: during))
+        }
+    }
+
+    // The middle of the finished ones, so one odd stretch doesn't move it. One without any
+    // recorded skates says nothing. Nil until there are three.
+    static func usual(_ spans: [SharpeningSpan]) -> IceTime? {
+        let seconds = spans.filter { !$0.isCurrent && $0.iceTime.sessions > 0 }.map(\.iceTime.seconds).sorted()
+        guard seconds.count >= 3 else { return nil }
+        let middle = seconds.count / 2
+        var usual = IceTime()
+        usual.seconds = seconds.count % 2 == 1 ? seconds[middle] : (seconds[middle - 1] + seconds[middle]) / 2
+        return usual
+    }
+
+    var text: String {
+        if iceTime.sessions == 0 {
+            return isCurrent ? "No skates yet" : "No skates recorded"
+        }
+        return isCurrent
+            ? "\(iceTime.durationText) so far, \(iceTime.sessionsText)"
+            : "Lasted \(iceTime.durationText), \(iceTime.sessionsText)"
+    }
+}
+
+// "Sun, Nov 22", with the year when it isn't this one
+func sharpeningDateText(_ date: Date, now: Date = Date()) -> String {
+    let formatter = DateFormatter()
+    let thisYear = Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
+    formatter.dateFormat = thisYear ? "EEE, MMM d" : "EEE, MMM d, yyyy"
+    return formatter.string(from: date)
+}

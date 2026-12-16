@@ -21,7 +21,7 @@ final class WorkoutsModel: ObservableObject {
     // sample skates for App Store screenshots: one every 1.7 days, 25 minutes of ice each
     static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
     private func demoSkates(since: Date?) -> [Skate] {
-        (0..<40).map { Date().addingTimeInterval(-86400 * (0.5 + 1.7 * Double($0))) }
+        (0..<80).map { Date().addingTimeInterval(-86400 * (0.5 + 1.7 * Double($0))) }
             .filter { $0 >= since ?? .distantPast }
             .map { Skate(start: $0, end: $0.addingTimeInterval(67 * 60), duration: 67 * 60,
                          metadata: ["ShiftTimeIceSeconds": 25 * 60]) }

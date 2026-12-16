@@ -10,29 +10,17 @@ import SwiftUI
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
     @StateObject private var workoutsModel = WorkoutsModel()
-    // when the skates were last sharpened; nil until it's first set
-    @State private var lastDate: Date?
-    @State private var showingDatePanel = false
+    @StateObject private var sharpenings = Sharpenings()
+    @State private var panel: Panel?
     @State private var confirmingJustSharpened = false
 
-    init() {
-        #if DEBUG
-        if WorkoutsModel.demo {
-            _lastDate = State(initialValue: Calendar.current.date(byAdding: .day, value: -24, to: Date()))
-            return
-        }
-        #endif
-        if let data = UserDefaults.standard.object(forKey: "savedDate") as? Date {
-            _lastDate = State(initialValue: data)
-        }
+    private enum Panel: Identifiable {
+        case history, pickDate
+        var id: Self { self }
     }
 
-    func formatDate(date: Date) -> String {
-        let formatter = DateFormatter()
-        let thisYear = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
-        formatter.dateFormat = thisYear ? "EEE, MMM d" : "EEE, MMM d, yyyy"
-        return formatter.string(from: date)
-    }
+    // when the skates were last sharpened; nil until it's first set
+    private var lastDate: Date? { sharpenings.latest?.date }
 
     var sourceText: String {
         let iceTime = workoutsModel.iceTime
@@ -44,10 +32,17 @@ struct ContentView: View {
         return source + " \(which) no shift times, so half the workout is counted."
     }
 
-    func setSharpened(_ date: Date) {
-        lastDate = date
-        UserDefaults.standard.set(date, forKey: "savedDate")
-        workoutsModel.getWorkouts(since: date)
+    func justSharpened() {
+        // a second tap on the same day, with no skating in between, is the same sharpening
+        if let last = sharpenings.latest, Calendar.current.isDateInToday(last.date), workoutsModel.iceTime.sessions == 0 {
+            var again = last
+            again.date = Date()
+            sharpenings.replace(last, with: again)
+        }
+        else {
+            // most people stay with one hollow; it can be changed in the history
+            sharpenings.add(Sharpening(date: Date(), hollow: sharpenings.latest?.hollow))
+        }
     }
 
     // centered, and scrolls when it doesn't fit (small iPhones, large text)
@@ -63,14 +58,26 @@ struct ContentView: View {
                 workoutsModel.getWorkouts(since: lastDate)
             }
         }
-        .sheet(isPresented: $showingDatePanel) {
-            SharpenDatePanel(workoutsModel: workoutsModel, savedDate: lastDate, save: setSharpened)
+        .onChange(of: lastDate) { latest in
+            workoutsModel.getWorkouts(since: latest)
+        }
+        .sheet(item: $panel) { panel in
+            switch panel {
+            case .history:
+                HistoryPanel(workoutsModel: workoutsModel, sharpenings: sharpenings)
+            case .pickDate:
+                SharpenDatePanel(workoutsModel: workoutsModel, editing: nil, others: sharpenings.all,
+                                 save: sharpenings.add)
+            }
         }
         .alert("Were your skates just sharpened?", isPresented: $confirmingJustSharpened) {
+            Button("Yes, Just Now") { justSharpened() }
+            Button("Earlier, Pick a Date") { panel = .pickDate }
             Button("Cancel", role: .cancel) { }
-            Button("Yes, Sharpened") { setSharpened(Date()) }
         } message: {
-            Text("Your ice time will go back to 0. It's now \(workoutsModel.iceTime.durationText).")
+            Text(workoutsModel.iceTime.sessions == 0
+                 ? "You haven't skated since the last sharpening."
+                 : "Your ice time will start over. The \(workoutsModel.iceTime.durationText) so far will be in your history.")
         }
     }
 
@@ -107,7 +114,7 @@ struct ContentView: View {
                     Text(sharpenedText(lastDate))
                         .font(.title3)
                         .padding(.top, 16)
-                    Text(formatDate(date: lastDate))
+                    Text(sharpeningDateText(lastDate))
                         .foregroundColor(.secondary)
                         .padding(.bottom, 16)
                 }
@@ -119,7 +126,7 @@ struct ContentView: View {
                 Button("Just Sharpened") {
                     // nothing to lose the first time, so no question
                     if lastDate == nil {
-                        setSharpened(Date())
+                        justSharpened()
                     }
                     else {
                         confirmingJustSharpened = true
@@ -128,8 +135,8 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
 
-                Button(lastDate == nil ? "Pick a Date" : "Change Date") {
-                    showingDatePanel = true
+                Button(lastDate == nil ? "Pick a Date" : "History") {
+                    panel = lastDate == nil ? .pickDate : .history
                 }
                 .padding(.top, 12)
 
@@ -144,29 +151,41 @@ struct ContentView: View {
     }
 }
 
-// A month calendar, and what the count would be. No time of day: it only matters on a day
+// A month calendar, what the count would be, and the details of the sharpening. No time of day: it only matters on a day
 // with skating, and then the question is whether the sharpening came before or after.
 struct SharpenDatePanel: View {
     @ObservedObject var workoutsModel: WorkoutsModel
-    let savedDate: Date?
-    let save: (Date) -> Void
+    // the sharpening being changed; nil for a new one
+    let editing: Sharpening?
+    // the rest of the sharpenings
+    let others: [Sharpening]
+    let save: (Sharpening) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var date: Date
     // before or after skating, once it's tapped (see SharpenDay)
     @State private var picked: Int?
+    @State private var hollow: Int?
+    @State private var hollowTouched = false
+    @State private var newSkates: Bool
+    @State private var note: String
+    @FocusState private var typingNote: Bool
     // the skates since the start of a day; nil skates if Health couldn't say
     @State private var loaded: (day: Date, skates: [Skate]?)?
     // no sharpening in the future
     private let latest: Date
 
-    init(workoutsModel: WorkoutsModel, savedDate: Date?, save: @escaping (Date) -> Void) {
+    init(workoutsModel: WorkoutsModel, editing: Sharpening?, others: [Sharpening], save: @escaping (Sharpening) -> Void) {
         self.workoutsModel = workoutsModel
-        self.savedDate = savedDate
+        self.editing = editing
+        self.others = others
         self.save = save
         let now = Date()
         latest = now
-        _date = State(initialValue: min(savedDate ?? now, now))
+        _date = State(initialValue: min(editing?.date ?? now, now))
+        _hollow = State(initialValue: editing?.hollow)
+        _newSkates = State(initialValue: editing?.newSkates ?? false)
+        _note = State(initialValue: editing?.note ?? "")
     }
 
     private var day: Date { Calendar.current.startOfDay(for: date) }
@@ -176,7 +195,7 @@ struct SharpenDatePanel: View {
     private var sharpenDay: SharpenDay { SharpenDay(day: day, skates: skates ?? []) }
 
     private var savedOnThisDay: Date? {
-        savedDate.flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? $0 : nil }
+        (editing?.date).flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? $0 : nil }
     }
 
     // before skating, unless the saved date says otherwise
@@ -192,39 +211,81 @@ struct SharpenDatePanel: View {
         return sharpenDay.date(for: choice)
     }
 
+    // an older date counts up to the sharpening after it
+    private var next: Date? { others.map(\.date).filter { $0 > sharpened }.min() }
+
+    // the same day, with no skating in between
+    private var isDuplicate: Bool {
+        others.contains { Calendar.current.isDate($0.date, inSameDayAs: date) && sharpenDay.choice(for: $0.date) == choice }
+    }
+
+    // a new sharpening starts with the hollow of the one before it
+    private var shownHollow: Int? {
+        if editing != nil || hollowTouched {
+            return hollow
+        }
+        return others.filter { $0.date < sharpened }.max { $0.date < $1.date }?.hollow
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    DatePicker("Day", selection: $date, in: ...latest, displayedComponents: .date)
-                        .datePickerStyle(.graphical)
-                }
-                if !sharpenDay.skates.isEmpty {
+            ScrollViewReader { scroller in
+                Form {
                     Section {
-                        Picker("Sharpened", selection: Binding(get: { choice }, set: { picked = $0 })) {
-                            ForEach(0...sharpenDay.skates.count, id: \.self) { choice in
-                                Text(sharpenDay.label(for: choice)).tag(choice)
+                        DatePicker("Day", selection: $date, in: ...latest, displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                    }
+                    if !sharpenDay.skates.isEmpty {
+                        Section {
+                            Picker("Sharpened", selection: Binding(get: { choice }, set: { picked = $0 })) {
+                                ForEach(0...sharpenDay.skates.count, id: \.self) { choice in
+                                    Text(sharpenDay.label(for: choice)).tag(choice)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                        } header: {
+                            Text("You skated that day. Were they sharpened:")
+                                .textCase(nil)
+                        }
+                    }
+                    Section(next.map { "Until the next one, \(sharpeningDateText($0))" } ?? "Since then") {
+                        if isLoaded && isDuplicate {
+                            Text("This sharpening is already in your history.")
+                                .foregroundColor(.secondary)
+                        }
+                        else if let skates = skates {
+                            let iceTime = IceTime(skates: skates.filter { $0.start >= sharpened && $0.start < next ?? .distantFuture })
+                            LabeledContent(iceTime.sessionsText, value: iceTime.durationText)
+                        }
+                        else {
+                            Text(isLoaded ? "Couldn't read your workouts" : "Counting…")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Section("Details (optional)") {
+                        Picker("Hollow", selection: Binding(get: { shownHollow },
+                                                            set: { hollow = $0; hollowTouched = true })) {
+                            Text("Not set").tag(Int?.none)
+                            ForEach(Sharpening.hollows, id: \.self) { hollow in
+                                Text(Sharpening.hollowText(hollow)).tag(Int?.some(hollow))
                             }
                         }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    } header: {
-                        Text("You skated that day. Were they sharpened:")
-                            .textCase(nil)
+                        Toggle("New skates", isOn: $newSkates)
+                        TextField("Note, such as the shop or a profile", text: $note)
+                            .focused($typingNote)
+                            .submitLabel(.done)
+                            .id("note")
                     }
                 }
-                Section("Since then") {
-                    if let skates = skates {
-                        let iceTime = IceTime(skates: skates.filter { $0.start >= sharpened })
-                        LabeledContent(iceTime.sessionsText, value: iceTime.durationText)
-                    }
-                    else {
-                        Text(isLoaded ? "Couldn't read your workouts" : "Counting…")
-                            .foregroundColor(.secondary)
+                // the keyboard would cover the note; it has to be up before this can scroll
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    if typingNote {
+                        withAnimation { scroller.scrollTo("note", anchor: .bottom) }
                     }
                 }
             }
-            .navigationTitle("Last Sharpened")
+            .navigationTitle(editing == nil ? "Add Sharpening" : "Sharpened")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -232,10 +293,11 @@ struct SharpenDatePanel: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        save(sharpened)
+                        save(Sharpening(date: sharpened, hollow: shownHollow, newSkates: newSkates,
+                                        note: note.trimmingCharacters(in: .whitespacesAndNewlines)))
                         dismiss()
                     }
-                    .disabled(!isLoaded)
+                    .disabled(!isLoaded || isDuplicate)
                 }
             }
             .onChange(of: day) { _ in picked = nil }

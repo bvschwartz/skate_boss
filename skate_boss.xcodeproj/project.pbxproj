@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		5B0550012EF1000000000003 /* IceTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B0550012EF1000000000004 /* IceTime.swift */; };
+		5B0550012EF1000000000005 /* Sharpenings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B0550012EF1000000000006 /* Sharpenings.swift */; };
 		5B0550012EF1000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5B0550012EF1000000000002 /* PrivacyInfo.xcprivacy */; };
 		320B2FA529E48AB200B62DF9 /* skate_bossApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 320B2FA429E48AB200B62DF9 /* skate_bossApp.swift */; };
 		320B2FA729E48AB200B62DF9 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 320B2FA629E48AB200B62DF9 /* ContentView.swift */; };
@@ -31,6 +32,7 @@
 
 /* Begin PBXFileReference section */
 		5B0550012EF1000000000004 /* IceTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IceTime.swift; sourceTree = "<group>"; };
+		5B0550012EF1000000000006 /* Sharpenings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sharpenings.swift; sourceTree = "<group>"; };
 		5B0550012EF1000000000002 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		320B2FA129E48AB200B62DF9 /* skate_boss.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = skate_boss.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		320B2FA429E48AB200B62DF9 /* skate_bossApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = skate_bossApp.swift; sourceTree = "<group>"; };
@@ -77,6 +79,7 @@
 				323E2A3229E49865001EFAB9 /* skate_boss.entitlements */,
 				5B0550012EF1000000000002 /* PrivacyInfo.xcprivacy */,
 				5B0550012EF1000000000004 /* IceTime.swift */,
+				5B0550012EF1000000000006 /* Sharpenings.swift */,
 				320B2FA429E48AB200B62DF9 /* skate_bossApp.swift */,
 				320B2FA629E48AB200B62DF9 /* ContentView.swift */,
 				32144B2C2BD062F7005F55BA /* workouts.swift */,
@@ -178,6 +181,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5B0550012EF1000000000003 /* IceTime.swift in Sources */,
+				5B0550012EF1000000000005 /* Sharpenings.swift in Sources */,
 				320B2FA729E48AB200B62DF9 /* ContentView.swift in Sources */,
 				320B2FA529E48AB200B62DF9 /* skate_bossApp.swift in Sources */,
 				32144B2D2BD062F7005F55BA /* workouts.swift in Sources */,
