@@ -95,11 +95,15 @@ struct IceTime: Equatable {
         estimated = kept.filter { $0.source == .estimate }.count
     }
 
-    // "50 minutes", "5½ hours", "16 hours": half hours only while they matter
+    // "45 minutes", "5½ hours", "16 hours": quarter hours up to one hour, then half hours while they matter
     var durationText: String {
-        let minutes = Int((seconds / 60).rounded())
+        if seconds < 30 {
+            return "0 minutes"
+        }
+        // a little ice time is still some, so never down to 0
+        let minutes = max(15, Int((seconds / 900).rounded()) * 15)
         if minutes < 60 {
-            return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+            return "\(minutes) minutes"
         }
         let hours = seconds / 3600
         if hours >= 9.75 {
@@ -227,4 +231,40 @@ func sharpeningDateText(_ date: Date, now: Date = Date()) -> String {
     let thisYear = Calendar.current.isDate(date, equalTo: now, toGranularity: .year)
     formatter.dateFormat = thisYear ? "EEE, MMM d" : "EEE, MMM d, yyyy"
     return formatter.string(from: date)
+}
+
+// How much ice time the skater wants between sharpenings
+struct SharpeningGoal {
+    static let standardHours = 10
+    static let range = 1...60
+
+    let hours: Int
+
+    // 1 is time to sharpen; it can go over
+    func fraction(_ iceTime: IceTime) -> Double {
+        iceTime.seconds / (Double(hours) * 3600)
+    }
+
+    // about one skate: with less than this to go, the next one passes the goal
+    static let oneSkate: TimeInterval = 30 * 60
+
+    private func secondsLeft(_ iceTime: IceTime) -> TimeInterval {
+        Double(hours) * 3600 - iceTime.seconds
+    }
+
+    func isReached(_ iceTime: IceTime) -> Bool {
+        secondsLeft(iceTime) <= 0
+    }
+
+    func text(_ iceTime: IceTime) -> String {
+        if isReached(iceTime) {
+            return "Time to sharpen"
+        }
+        if secondsLeft(iceTime) < Self.oneSkate {
+            return "Almost time to sharpen"
+        }
+        var left = IceTime()
+        left.seconds = secondsLeft(iceTime)
+        return "About \(left.durationText) to go"
+    }
 }

@@ -55,12 +55,20 @@ extension Sharpening {
 // Every sharpening, newest first. Ice time isn't saved: it always comes from Health.
 final class Sharpenings: ObservableObject {
     @Published private(set) var all: [Sharpening] = []
+    // hours on the ice between sharpenings
+    @Published var goalHours: Int {
+        didSet { defaults.set(goalHours, forKey: Self.goalKey) }
+    }
+    var goal: SharpeningGoal { SharpeningGoal(hours: goalHours) }
 
     private let defaults: UserDefaults
     private static let key = "sharpeningLog"
+    private static let goalKey = "goalHours"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let saved = defaults.integer(forKey: Self.goalKey)
+        goalHours = SharpeningGoal.range.contains(saved) ? saved : SharpeningGoal.standardHours
         #if DEBUG
         if WorkoutsModel.demo {
             func sample(_ days: Int, _ hollow: Int, new: Bool = false, _ note: String = "") -> Sharpening {
@@ -136,6 +144,12 @@ struct HistoryPanel: View {
         SharpeningSpan.all(sharpenings.all, skates: skates ?? [])
     }
 
+    private var usualHours: Int? {
+        SharpeningSpan.usual(spans).map {
+            min(max(Int(($0.seconds / 3600).rounded()), SharpeningGoal.range.lowerBound), SharpeningGoal.range.upperBound)
+        }
+    }
+
     // one list for each pair of skates, newest first
     private var pairs: [[SharpeningSpan]] {
         var pairs: [[SharpeningSpan]] = [[]]
@@ -151,6 +165,15 @@ struct HistoryPanel: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Stepper("Sharpen after about \(sharpenings.goalHours) \(sharpenings.goalHours == 1 ? "hour" : "hours")",
+                            value: $sharpenings.goalHours, in: SharpeningGoal.range)
+                    if skates != nil, let usual = usualHours, usual != sharpenings.goalHours {
+                        Button("Use your usual, \(usual) \(usual == 1 ? "hour" : "hours")") { sharpenings.goalHours = usual }
+                    }
+                } footer: {
+                    Text("Time on the ice, without the bench.")
+                }
                 Section {
                     rows(pairs.first ?? [])
                 } header: {

@@ -31,6 +31,7 @@ Tell it when your skates were last sharpened. It adds up the hockey workouts in 
 
 • Nothing to log: it uses the hockey workouts you already record, for example on an Apple Watch
 • Just sharpened? Tap a button and the count starts again
+• A ring that fills as you get close to your next sharpening
 • A history of your sharpenings, with the hollow, your notes and how much ice time each one lasted
 • No account, no ads, no tracking
 

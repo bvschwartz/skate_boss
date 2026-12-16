@@ -86,10 +86,9 @@ struct ContentView: View {
             Text("Skate Boss")
                 .font(.largeTitle)
                 .bold()
-            Image("Skate")
-                .resizable()
-                .frame(width: 100, height: 100)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            IceRing(fraction: lastDate == nil || !workoutsModel.initialized
+                    ? 0 : sharpenings.goal.fraction(workoutsModel.iceTime))
+                .frame(width: 150, height: 150)
                 .padding()
             if !workoutsModel.initialized {
                 Text(workoutsModel.problem ?? "Fetching workout data")
@@ -110,6 +109,10 @@ struct ContentView: View {
                         .bold()
                     Text("on the ice in \(workoutsModel.iceTime.sessionsText)")
                         .font(.title3)
+                    Text(sharpenings.goal.text(workoutsModel.iceTime))
+                        .font(.title3.weight(.semibold))
+                        .foregroundColor(sharpenings.goal.isReached(workoutsModel.iceTime) ? .red : .secondary)
+                        .padding(.top, 2)
 
                     Text(sharpenedText(lastDate))
                         .font(.title3)
@@ -148,6 +151,45 @@ struct ContentView: View {
         }
         .multilineTextAlignment(.center)
         .padding()
+    }
+}
+
+// The app's icon, with the ring filling up as the ice time gets close to the goal
+struct IceRing: View {
+    let fraction: Double
+
+    private static let parts: [(from: Double, to: Double, color: Color)] = [
+        (0, 0.6, Color(red: 0.184, green: 0.722, blue: 0.651)),
+        (0.6, 0.85, Color(red: 1, green: 0.690, blue: 0.180)),
+        (0.85, 1, Color(red: 0.941, green: 0.314, blue: 0.180)),
+    ]
+
+    var body: some View {
+        GeometryReader { box in
+            let size = min(box.size.width, box.size.height)
+            let line = StrokeStyle(lineWidth: size * 0.072, lineCap: .round)
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.918, green: 0.965, blue: 0.984),
+                                        Color(red: 0.749, green: 0.878, blue: 0.933)],
+                               startPoint: .top, endPoint: .bottom)
+                ZStack {
+                    Circle().stroke(.white, style: line)
+                    ForEach(Self.parts, id: \.from) { part in
+                        if fraction > part.from {
+                            Circle()
+                                .trim(from: part.from, to: min(part.to, fraction))
+                                .stroke(part.color, style: line)
+                                .rotationEffect(.degrees(-90))
+                        }
+                    }
+                }
+                .padding(size * 0.11)
+                Image("SkateOnly")
+                    .resizable()
+            }
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+        }
+        .accessibilityHidden(true)
     }
 }
 
