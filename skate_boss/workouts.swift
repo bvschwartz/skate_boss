@@ -11,146 +11,106 @@ import HealthKit
 final class WorkoutsModel: ObservableObject {
     @Published var numWorkouts: Int = 0
     @Published var workoutTotalSeconds: Int = 0
-    @Published var workoutDays: Int = 0
-    @Published var workoutHours: Int = 0
-    @Published var workoutMinutes: Int = 0
-    @Published var oldestDate: Date? = nil
     @Published var initialized = false
     @Published var noData = false
+    // why there's nothing to show yet, when Health can't be read
+    @Published var problem: String? = nil
 
-    
-    init() {
+    private let healthStore = HKHealthStore()
+
+    // "1 day, 3 hours, 20 minutes"
+    var durationText: String {
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .full
+        formatter.allowedUnits = [.day, .hour, .minute]
+        // whole minutes only, and no "0 days" in front
+        let minutes = workoutTotalSeconds / 60
+        return formatter.string(from: TimeInterval(minutes * 60)) ?? "\(minutes) minutes"
     }
-    
+
     func update(since: Date?) {
         self.getWorkouts(since: since)
     }
-    
+
     func getWorkouts(since: Date?) {
-        
-        let healthStore = HKHealthStore()
-        let workoutType = HKObjectType.workoutType()
-        let allTypes = Set([workoutType])
-        print("getWorkouts: is health kit data avialable:", HKHealthStore.isHealthDataAvailable())
-        
-        let status = healthStore.authorizationStatus(for: workoutType)
-        switch status {
-        case .notDetermined:
-            print("Authorization status not determined")
-        case .sharingDenied:
-            print("Authorization status denied")
-            //return
-        case .sharingAuthorized:
-            print("Authorization status authorized")
-        default:
-            print("Unknown authorization status")
+        #if DEBUG
+        // sample numbers for App Store screenshots
+        if ProcessInfo.processInfo.arguments.contains("-demo") {
+            show(count: 14, seconds: 15 * 3600 + 40 * 60, noData: false)
+            return
+        }
+        #endif
+
+        guard HKHealthStore.isHealthDataAvailable() else {
+            fail("Apple Health isn't available on this device.")
+            return
         }
 
-
-        healthStore.requestAuthorization(toShare: [], read: allTypes) { (success, error) in
+        let workoutType = HKObjectType.workoutType()
+        healthStore.requestAuthorization(toShare: [], read: [workoutType]) { (success, error) in
             if !success {
-                print("Authorization denied for workout data. Error: \(error?.localizedDescription ?? "Unknown error")")
+                print("Health authorization failed: \(error?.localizedDescription ?? "Unknown error")")
+                self.fail("Skate Boss couldn't ask Apple Health for your workouts.")
                 return
             }
-            print("Access is authorized for workout data", success)
-            
-            // Create a predicate to query workouts from the last week
-    //        let startDate = Calendar.current.date(byAdding: .day, value: -7, to: Date())!
-    //        let endDate = Date()
-    //        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: .strictEndDate)
-            
-            // Create a query to retrieve all workouts within the specified time frame
-            var predicate: NSPredicate? = nil
-            if (since != nil) {
-                predicate = HKQuery.predicateForSamples(withStart: since, end: nil)
-            }
-            let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-            let query = HKSampleQuery(sampleType: workoutType, predicate: predicate, limit: 100, sortDescriptors: [sortDescriptor]) { (query, samples, error) in
-                
-                //let query = HKSampleQuery(sampleType: workoutType, predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { (query, samples, error) in
-                if let error = error {
-                    print("Error retrieving workouts: \(error.localizedDescription)")
-                    return
-                }
-                
-                // Process the retrieved workouts
-                guard let workouts = samples as? [HKWorkout] else {
-                    print("Unexpected sample type")
-                    return
-                }
-                
-                var count = 0
-                var totalDuration : TimeInterval = 0.0
-                var oldestDate: Date? = nil
-                for workout in workouts {
-                    // Access workout data such as duration, distance, and energy burned
-                    let duration = workout.duration
-//                    let distance = workout.totalDistance?.doubleValue(for: HKUnit.meter())
-//                    let energyBurned = workout.totalEnergyBurned?.doubleValue(for: HKUnit.kilocalorie())
-                    let started = workout.startDate
-                    let rawValue = UInt(workout.workoutActivityType.rawValue)
-                    guard let workoutActivityType = HKWorkoutActivityType(rawValue: rawValue) else {
-                        print("Unknown workout activity type:", rawValue)
-                        continue
-                    }
-                    if (workoutActivityType != .hockey) {
-                        continue
-                    }
-                    //print("Hockey!!! started: \(started), duration: \(duration), distance: \(distance ?? 0), energy burned: \(energyBurned ?? 0)")
-                    count += 1
-                    totalDuration += duration
-                    oldestDate = started
-                }
-                let totalSeconds = Int(totalDuration)
-                let days = totalSeconds / (3600 * 24)
-                let hours = (totalSeconds - (days * 3600 * 24)) / 3600
-                let minutes = (totalSeconds - (days * (3600 * 24)) - (hours * 3600)) / 60
-                DispatchQueue.main.async {
-                    // Update UI here
-                    self.numWorkouts = count
-                    self.workoutTotalSeconds = totalSeconds
-                    self.workoutDays = days
-                    self.workoutHours = hours
-                    self.workoutMinutes = minutes
-                    self.oldestDate = oldestDate
-                    self.initialized = true
-                    self.noData = false
-
-                }
-                
-                print("got \(count) workout records, total duration: \(days):\(hours):\(minutes)  (\(totalSeconds) seconds)")
-                
-                if (totalSeconds == 0) {
-                    print("check for any data at all")
-                    // check to see if there is any data at all
-                    let query = HKSampleQuery(sampleType: workoutType, predicate: nil, limit: 1, sortDescriptors: [sortDescriptor]) { (query, samples, error) in
-                        print("HKSampleQuery returns!")
-                        if let samples = samples {
-                            print("samples count: \(samples.count)")
-                            if samples.count == 0 {
-                                DispatchQueue.main.async {
-                                    self.noData = true
-                                }
-                            }
-                        }
-                        else {
-                            print("no samples returned")
-                        }
-                    }
-                    // Execute the query
-                    HKHealthStore().execute(query)
-
-                }
-            }
-            
-            // Execute the query
-            HKHealthStore().execute(query)
+            self.queryHockey(since: since)
         }
+    }
 
+    // Health picks out the hockey, so other workouts never crowd it out
+    private func queryHockey(since: Date?) {
+        var predicates = [HKQuery.predicateForWorkouts(with: .hockey)]
+        if let since = since {
+            predicates.append(HKQuery.predicateForSamples(withStart: since, end: nil))
+        }
+        let query = HKSampleQuery(sampleType: HKObjectType.workoutType(),
+                                  predicate: NSCompoundPredicate(andPredicateWithSubpredicates: predicates),
+                                  limit: HKObjectQueryNoLimit,
+                                  sortDescriptors: nil) { (_, samples, error) in
+            guard let workouts = samples as? [HKWorkout] else {
+                print("Error retrieving workouts: \(error?.localizedDescription ?? "Unknown error")")
+                self.fail("Skate Boss couldn't read your workouts from Apple Health.")
+                return
+            }
+            let seconds = Int(workouts.reduce(0) { $0 + $1.duration })
+            if workouts.isEmpty {
+                self.checkForAnyWorkouts()
+            }
+            else {
+                self.show(count: workouts.count, seconds: seconds, noData: false)
+            }
+        }
+        healthStore.execute(query)
+    }
+
+    // No hockey: is that a fresh sharpening, or can't we see any workouts at all?
+    // (Health doesn't say when permission to read was refused; it just finds nothing.)
+    private func checkForAnyWorkouts() {
+        let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: nil, limit: 1,
+                                  sortDescriptors: nil) { (_, samples, _) in
+            self.show(count: 0, seconds: 0, noData: samples?.isEmpty ?? false)
+        }
+        healthStore.execute(query)
+    }
+
+    private func show(count: Int, seconds: Int, noData: Bool) {
+        DispatchQueue.main.async {
+            self.numWorkouts = count
+            self.workoutTotalSeconds = seconds
+            self.noData = noData
+            self.problem = nil
+            self.initialized = true
+        }
+    }
+
+    private func fail(_ message: String) {
+        DispatchQueue.main.async {
+            self.problem = message
+        }
     }
 
 }
-    
+
 extension HKWorkoutActivityType {
 
     /*
