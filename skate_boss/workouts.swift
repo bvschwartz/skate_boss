@@ -50,7 +50,14 @@ final class WorkoutsModel: ObservableObject {
         healthStore.requestAuthorization(toShare: [], read: [workoutType]) { (success, error) in
             if !success {
                 print("Health authorization failed: \(error?.localizedDescription ?? "Unknown error")")
-                self.fail("Skate Boss couldn't ask Apple Health for your workouts.")
+                // Don't Allow was tapped, or iOS couldn't show the question
+                self.fail("""
+                    Skate Boss needs to read your workouts to add up your ice time.
+
+                    To allow it, turn on Workouts in Settings → Privacy & Security → Health → Skate Boss.
+
+                    Not listed there? Close Skate Boss and open it again.
+                    """)
                 return
             }
             self.queryHockey(since: since)
