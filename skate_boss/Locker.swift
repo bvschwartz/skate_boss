@@ -30,8 +30,24 @@ struct Worn: Codable, Equatable {
     // oldest first; the first one goes back forever
     private(set) var changes: [Change]
 
+    // One session that doesn't follow the changes, such as a single skate in the old pair.
+    // A nil pair is not a skate at all, such as a test.
+    struct Exception: Codable, Equatable {
+        let start: Date
+        let end: Date
+        let pair: UUID?
+    }
+    private(set) var exceptions: [Exception] = []
+
     init(_ pair: UUID) {
         changes = [Change(pair: pair, since: .distantPast)]
+    }
+
+    // saved before there were exceptions, they're missing
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        changes = try values.decode([Change].self, forKey: .changes)
+        exceptions = try values.decodeIfPresent([Exception].self, forKey: .exceptions) ?? []
     }
 
     var current: UUID { changes[changes.count - 1].pair }
@@ -68,8 +84,24 @@ struct Worn: Codable, Equatable {
         (changes.last { $0.since <= date } ?? changes[0]).pair
     }
 
+    // nil when it's not a skate. Another app's recording of the same session goes along with it.
+    func pair(for skate: Skate) -> UUID? {
+        if let exception = exceptions.first(where: { skate.isSame(start: $0.start, end: $0.end) }) {
+            return exception.pair
+        }
+        return pair(at: skate.start)
+    }
+
+    // Only this session. The usual pair for that day needs no exception.
+    mutating func set(_ skate: Skate, to pair: UUID?) {
+        exceptions.removeAll { skate.isSame(start: $0.start, end: $0.end) }
+        if pair != self.pair(at: skate.start) {
+            exceptions.append(Exception(start: skate.start, end: skate.end, pair: pair))
+        }
+    }
+
     func skates(_ skates: [Skate], in pair: UUID) -> [Skate] {
-        skates.filter { self.pair(at: $0.start) == pair }
+        skates.filter { self.pair(for: $0) == pair }
     }
 }
 
@@ -177,6 +209,10 @@ final class Locker: ObservableObject {
 
     func moveChange(_ index: Int, to date: Date) {
         contents.worn.move(index, to: date)
+    }
+
+    func set(_ skate: Skate, to pair: UUID?) {
+        contents.worn.set(skate, to: pair)
     }
 
     // Its changes of skates stay, so its ice time doesn't land on another pair
@@ -365,6 +401,18 @@ struct WearPanel: View {
     private var fixingDate: Date? { fixing.map { locker.worn.changes[$0].since } }
     // when the next pair was put on, for an earlier change
     private var end: Date? { fixing.flatMap(locker.worn.end) }
+    // what saving would count toward this pair, without sessions set to another one
+    private func iceTime(_ skates: [Skate]) -> IceTime {
+        var worn = locker.worn
+        let id = pair?.id ?? UUID()
+        if let fixing = fixing {
+            worn.move(fixing, to: since)
+        }
+        else {
+            worn.wear(id, since: since)
+        }
+        return IceTime(skates: worn.skates(skates, in: id).filter { $0.start >= since && $0.start < end ?? .distantFuture })
+    }
     // before skating, unless the day being fixed says otherwise
     private var choice: Int {
         picked ?? fixingDate.flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? wearDay.choice(for: $0) : nil } ?? 0
@@ -413,7 +461,7 @@ struct WearPanel: View {
                     }
                     Section {
                         if let skates = skates {
-                            let iceTime = IceTime(skates: skates.filter { $0.start >= since && $0.start < end ?? .distantFuture })
+                            let iceTime = iceTime(skates)
                             LabeledContent(iceTime.sessionsText, value: iceTime.durationText)
                         }
                         else {
@@ -450,7 +498,7 @@ struct WearPanel: View {
                 let skates = await workoutsModel.skates(since: day)
                 // another day may have been picked meanwhile
                 if !Task.isCancelled {
-                    loaded = (day, skates)
+                    loaded = (day, skates?.filter { locker.worn.pair(for: $0) != nil })
                 }
             }
         }

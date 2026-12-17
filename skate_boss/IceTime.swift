@@ -64,9 +64,37 @@ struct Skate {
 
     // The same skate recorded twice: they share at least half of the shorter one
     func isSameSkate(as other: Skate) -> Bool {
-        let shared = min(end, other.end).timeIntervalSince(max(start, other.start))
-        let shorter = min(end.timeIntervalSince(start), other.end.timeIntervalSince(other.start))
+        isSame(start: other.start, end: other.end)
+    }
+
+    func isSame(start otherStart: Date, end otherEnd: Date) -> Bool {
+        let shared = min(end, otherEnd).timeIntervalSince(max(start, otherStart))
+        let shorter = min(end.timeIntervalSince(start), otherEnd.timeIntervalSince(otherStart))
         return shared > 0 && shared >= shorter / 2
+    }
+
+    // Each skate once, though two apps may have recorded it
+    static func unique(_ skates: [Skate]) -> [Skate] {
+        var kept: [Skate] = []
+        // best source first, then the longest, so those win over their duplicates
+        let ranked = skates.sorted {
+            $0.source == $1.source
+                ? $0.end.timeIntervalSince($0.start) > $1.end.timeIntervalSince($1.start)
+                : $0.source.rawValue < $1.source.rawValue
+        }
+        for skate in ranked where !kept.contains(where: { $0.isSameSkate(as: skate) }) {
+            kept.append(skate)
+        }
+        return kept
+    }
+
+    // to the minute, to tell one session from another
+    var iceText: String {
+        let minutes = Int((iceSeconds / 60).rounded())
+        if minutes < 1 {
+            return "Under a minute"
+        }
+        return "\(source == .estimate ? "About " : "")\(minutes) \(minutes == 1 ? "minute" : "minutes")"
     }
 }
 
@@ -80,16 +108,7 @@ struct IceTime: Equatable {
     init() { }
 
     init(skates: [Skate]) {
-        var kept: [Skate] = []
-        // best source first, then the longest, so those win over their duplicates
-        let ranked = skates.sorted {
-            $0.source == $1.source
-                ? $0.end.timeIntervalSince($0.start) > $1.end.timeIntervalSince($1.start)
-                : $0.source.rawValue < $1.source.rawValue
-        }
-        for skate in ranked where !kept.contains(where: { $0.isSameSkate(as: skate) }) {
-            kept.append(skate)
-        }
+        let kept = Skate.unique(skates)
         sessions = kept.count
         seconds = kept.reduce(0) { $0 + $1.iceSeconds }
         estimated = kept.filter { $0.source == .estimate }.count

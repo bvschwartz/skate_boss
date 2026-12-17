@@ -18,7 +18,7 @@ struct ContentView: View {
     @State private var shown: UUID?
 
     private enum Panel: Identifiable {
-        case skates, history, pickDate, wear
+        case skates, sessions, history, pickDate, wear
         var id: Self { self }
     }
 
@@ -108,6 +108,8 @@ struct ContentView: View {
             switch panel {
             case .skates:
                 SkatesPanel(workoutsModel: workoutsModel, locker: locker, added: showAdded)
+            case .sessions:
+                SessionsPanel(workoutsModel: workoutsModel, locker: locker)
             case .history:
                 HistoryPanel(workoutsModel: workoutsModel, locker: locker, pairID: pair.id, added: showAdded)
             case .wear:
@@ -141,6 +143,7 @@ struct ContentView: View {
             Picker("Skates", selection: Binding(get: { pair.id }, set: { shown = $0 })) {
                 ForEach(locker.pairs) { Text($0.name).tag($0.id) }
             }
+            Button("All Sessions") { panel = .sessions }
             Button("Edit Skates") { panel = .skates }
         } label: {
             HStack(spacing: 4) {
