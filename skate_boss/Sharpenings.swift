@@ -11,7 +11,7 @@ struct Sharpening: Codable, Equatable, Identifiable {
     var date: Date
     // the radius of the hollow in sixteenths of an inch, 8 for 1/2"; nil if it wasn't given
     var hollow: Int?
-    // the first sharpening of a new pair
+    // the first sharpening of a new pair, from before there was a list of skates (see Locker)
     var newSkates = false
     var note = ""
 
@@ -33,12 +33,6 @@ struct Sharpening: Codable, Equatable, Identifiable {
     var title: String {
         [sharpeningDateText(date), hollow.map(Self.hollowText)].compactMap { $0 }.joined(separator: " · ")
     }
-
-    // "New skates · Profiled"; nil when there's nothing to say
-    var details: String? {
-        let parts = [newSkates ? "New skates" : "", note].filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
 }
 
 extension Sharpening {
@@ -52,76 +46,13 @@ extension Sharpening {
     }
 }
 
-// Every sharpening, newest first. Ice time isn't saved: it always comes from Health.
-final class Sharpenings: ObservableObject {
-    @Published private(set) var all: [Sharpening] = []
-    // hours on the ice between sharpenings
-    @Published var goalHours: Int {
-        didSet { defaults.set(goalHours, forKey: Self.goalKey) }
-    }
-    var goal: SharpeningGoal { SharpeningGoal(hours: goalHours) }
-
-    private let defaults: UserDefaults
-    private static let key = "sharpeningLog"
-    private static let goalKey = "goalHours"
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        let saved = defaults.integer(forKey: Self.goalKey)
-        goalHours = SharpeningGoal.range.contains(saved) ? saved : SharpeningGoal.standardHours
-        #if DEBUG
-        if WorkoutsModel.demo {
-            func sample(_ days: Int, _ hollow: Int, new: Bool = false, _ note: String = "") -> Sharpening {
-                Sharpening(date: Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date(),
-                           hollow: hollow, newSkates: new, note: note)
-            }
-            all = [sample(24, 8), sample(58, 8), sample(59, 12, new: true, "Profiled"), sample(90, 8), sample(126, 8)]
-            return
-        }
-        #endif
-        if let data = defaults.data(forKey: Self.key),
-           let saved = try? JSONDecoder().decode([Sharpening].self, from: data) {
-            all = saved.sorted { $0.date > $1.date }
-        }
-        else if let dates = defaults.array(forKey: "sharpenings") as? [Date] {
-            // from when only the dates were kept
-            change(dates.map { Sharpening(date: $0) })
-        }
-        else if let only = defaults.object(forKey: "savedDate") as? Date {
-            // from before there was a history
-            change([Sharpening(date: only)])
-        }
-    }
-
-    var latest: Sharpening? { all.first }
-
-    func add(_ new: Sharpening) {
-        change(all.filter { $0.date != new.date } + [new])
-    }
-
-    func replace(_ old: Sharpening, with new: Sharpening) {
-        change(all.filter { $0.date != old.date && $0.date != new.date } + [new])
-    }
-
-    func delete(_ old: Sharpening) {
-        change(all.filter { $0.date != old.date })
-    }
-
-    private func change(_ new: [Sharpening]) {
-        all = new.sorted { $0.date > $1.date }
-        #if DEBUG
-        if WorkoutsModel.demo { return }
-        #endif
-        if let data = try? JSONEncoder().encode(all) {
-            defaults.set(data, forKey: Self.key)
-        }
-    }
-}
-
-// The list of sharpenings. Tap one to fix its date, swipe to delete it, + to add an old one.
+// The list of sharpenings of one pair. Tap one to fix its date, swipe to delete it, + to add an old one.
 struct HistoryPanel: View {
     @ObservedObject var workoutsModel: WorkoutsModel
-    @ObservedObject var sharpenings: Sharpenings
+    @ObservedObject var locker: Locker
+    let pairID: UUID
+    // a pair was added
+    var added: () -> Void = { }
 
     private enum Editing: Identifiable {
         case new
@@ -136,12 +67,27 @@ struct HistoryPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var editing: Editing?
-    // all skates since the oldest sharpening; nil until they're read
+    @State private var addingSkates = false
+    @State private var fixingWorn = false
+    // nil until it's typed
+    @State private var name: String?
+    // all skates, in any pair, since this one's oldest sharpening; nil until they're read
     @State private var skates: [Skate]?
     @State private var failed = false
 
+    // the panel closes before a pair can be deleted
+    private var pair: SkatePair { locker.pair(pairID) ?? locker.current }
+    private var hasOthers: Bool { locker.pairs.count > 1 }
+    private var goalHours: Binding<Int> {
+        Binding(get: { pair.goalHours }, set: { locker.setGoal(pairID, hours: $0) })
+    }
+
+    private func load(since date: Date) async -> [Skate]? {
+        await workoutsModel.skates(since: date).map { locker.worn.skates($0, in: pairID) }
+    }
+
     private var spans: [SharpeningSpan] {
-        SharpeningSpan.all(sharpenings.all, skates: skates ?? [])
+        SharpeningSpan.all(pair.sharpenings, skates: locker.worn.skates(skates ?? [], in: pairID))
     }
 
     private var usualHours: Int? {
@@ -150,32 +96,40 @@ struct HistoryPanel: View {
         }
     }
 
-    // one list for each pair of skates, newest first
-    private var pairs: [[SharpeningSpan]] {
-        var pairs: [[SharpeningSpan]] = [[]]
-        for span in spans {
-            pairs[pairs.count - 1].append(span)
-            if span.sharpening.newSkates {
-                pairs.append([])
-            }
-        }
-        return pairs.filter { !$0.isEmpty }
-    }
-
     var body: some View {
         NavigationStack {
             List {
+                if hasOthers {
+                    Section("Name") {
+                        TextField(pair.name, text: Binding(get: { name ?? pair.name },
+                                                           set: { name = $0; locker.rename(pairID, $0) }))
+                    }
+                    if pairID == locker.worn.current, let since = locker.worn.currentSince {
+                        Section {
+                            Button { fixingWorn = true } label: {
+                                HStack {
+                                    LabeledContent("Wearing them since", value: sharpeningDateText(since))
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.bold())
+                                        .foregroundColor(Color(.tertiaryLabel))
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .foregroundColor(.primary)
+                        }
+                    }
+                }
                 Section {
-                    Stepper("Sharpen after about \(sharpenings.goalHours) \(sharpenings.goalHours == 1 ? "hour" : "hours")",
-                            value: $sharpenings.goalHours, in: SharpeningGoal.range)
-                    if skates != nil, let usual = usualHours, usual != sharpenings.goalHours {
-                        Button("Use your usual, \(usual) \(usual == 1 ? "hour" : "hours")") { sharpenings.goalHours = usual }
+                    Stepper("Sharpen after about \(pair.goalHours) \(pair.goalHours == 1 ? "hour" : "hours")",
+                            value: goalHours, in: SharpeningGoal.range)
+                    if skates != nil, let usual = usualHours, usual != pair.goalHours {
+                        Button("Use your usual, \(usual) \(usual == 1 ? "hour" : "hours")") { locker.setGoal(pairID, hours: usual) }
                     }
                 } footer: {
                     Text("Time on the ice, without the bench.")
                 }
                 Section {
-                    rows(pairs.first ?? [])
+                    rows(spans)
                 } header: {
                     if skates != nil, let usual = SharpeningSpan.usual(spans) {
                         Text("You usually go about \(usual.durationText)")
@@ -185,18 +139,21 @@ struct HistoryPanel: View {
                             .padding(.bottom, 8)
                     }
                 } footer: {
-                    if sharpenings.all.isEmpty {
+                    if pair.sharpenings.isEmpty {
                         Text("No sharpenings yet. Tap + to add one.")
                     }
                     else if skates != nil && SharpeningSpan.usual(spans) == nil {
                         Text("Know when they were sharpened before? Tap + to add it. After a few, you'll see how long you usually go.")
                     }
                 }
-                ForEach(pairs.dropFirst(), id: \.first?.id) { pair in
-                    Section("Earlier skates") { rows(pair) }
+                // with more than one, they're added in the list of skates
+                if !hasOthers {
+                    Section {
+                        Button("Add Another Pair of Skates") { addingSkates = true }
+                    }
                 }
             }
-            .navigationTitle("Sharpenings")
+            .navigationTitle(hasOthers ? pair.name : "Sharpenings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -210,16 +167,25 @@ struct HistoryPanel: View {
             .sheet(item: $editing) { editing in
                 switch editing {
                 case .new:
-                    SharpenDatePanel(workoutsModel: workoutsModel, editing: nil, others: sharpenings.all,
-                                     save: sharpenings.add)
+                    SharpenDatePanel(load: load, editing: nil, others: pair.sharpenings,
+                                     save: { locker.add($0, to: pairID) })
                 case .existing(let old):
-                    SharpenDatePanel(workoutsModel: workoutsModel, editing: old,
-                                     others: sharpenings.all.filter { $0 != old },
-                                     save: { sharpenings.replace(old, with: $0) })
+                    SharpenDatePanel(load: load, editing: old,
+                                     others: pair.sharpenings.filter { $0 != old },
+                                     save: { locker.replace(old, with: $0, in: pairID) })
                 }
             }
-            .task(id: sharpenings.all.last?.date) {
-                guard let oldest = sharpenings.all.last?.date else { return }
+            .sheet(isPresented: $addingSkates) {
+                WearPanel(workoutsModel: workoutsModel, locker: locker, pair: nil) {
+                    dismiss()
+                    added()
+                }
+            }
+            .sheet(isPresented: $fixingWorn) {
+                WearPanel(workoutsModel: workoutsModel, locker: locker, pair: pair, fixing: locker.worn.currentSince)
+            }
+            .task(id: pair.sharpenings.last?.date) {
+                guard let oldest = pair.sharpenings.last?.date else { return }
                 let found = await workoutsModel.skates(since: oldest)
                 if !Task.isCancelled {
                     skates = found
@@ -233,7 +199,7 @@ struct HistoryPanel: View {
         ForEach(spans) { span in
             Button { editing = .existing(span.sharpening) } label: { row(span) }
                 .swipeActions(allowsFullSwipe: false) {
-                    Button("Delete", role: .destructive) { sharpenings.delete(span.sharpening) }
+                    Button("Delete", role: .destructive) { locker.delete(span.sharpening, from: pairID) }
                 }
         }
     }
@@ -247,8 +213,8 @@ struct HistoryPanel: View {
                 Text(skates == nil ? (failed ? "Couldn't read your workouts" : "Counting…") : span.text)
                     .font(.subheadline)
                     .foregroundColor(.secondary)
-                if let details = span.sharpening.details {
-                    Text(details)
+                if !span.sharpening.note.isEmpty {
+                    Text(span.sharpening.note)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }

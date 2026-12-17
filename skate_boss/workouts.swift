@@ -28,16 +28,22 @@ final class WorkoutsModel: ObservableObject {
     }
     #endif
 
-    func getWorkouts(since: Date?) {
+    // only the newest count is shown, in case an older one finishes late
+    private var request = 0
+
+    // counting: picks the skates to count, such as the ones in one pair
+    func getWorkouts(since: Date?, counting: @escaping ([Skate]) -> [Skate]) {
+        request += 1
+        let request = request
         #if DEBUG
         if Self.demo {
-            show(IceTime(skates: demoSkates(since: since)), noData: false)
+            show(IceTime(skates: counting(demoSkates(since: since))), noData: false, for: request)
             return
         }
         #endif
 
         guard HKHealthStore.isHealthDataAvailable() else {
-            fail("Apple Health isn't available on this device.")
+            fail(for: request, "Apple Health isn't available on this device.")
             return
         }
 
@@ -46,7 +52,7 @@ final class WorkoutsModel: ObservableObject {
             if !success {
                 print("Health authorization failed: \(error?.localizedDescription ?? "Unknown error")")
                 // Don't Allow was tapped, or iOS couldn't show the question
-                self.fail("""
+                self.fail(for: request, """
                     Skate Boss needs to read your workouts to add up your ice time.
 
                     To allow it, turn on Workouts in Settings → Privacy & Security → Health → Skate Boss.
@@ -57,14 +63,14 @@ final class WorkoutsModel: ObservableObject {
             }
             self.queryHockey(since: since) { skates in
                 guard let skates = skates else {
-                    self.fail("Skate Boss couldn't read your workouts from Apple Health.")
+                    self.fail(for: request, "Skate Boss couldn't read your workouts from Apple Health.")
                     return
                 }
                 if skates.isEmpty {
-                    self.checkForAnyWorkouts()
+                    self.checkForAnyWorkouts(for: request)
                 }
                 else {
-                    self.show(IceTime(skates: skates), noData: false)
+                    self.show(IceTime(skates: counting(skates)), noData: false, for: request)
                 }
             }
         }
@@ -105,16 +111,17 @@ final class WorkoutsModel: ObservableObject {
 
     // No hockey: is that a fresh sharpening, or can't we see any workouts at all?
     // (Health doesn't say when permission to read was refused; it just finds nothing.)
-    private func checkForAnyWorkouts() {
+    private func checkForAnyWorkouts(for request: Int) {
         let query = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: nil, limit: 1,
                                   sortDescriptors: nil) { (_, samples, _) in
-            self.show(IceTime(), noData: samples?.isEmpty ?? false)
+            self.show(IceTime(), noData: samples?.isEmpty ?? false, for: request)
         }
         healthStore.execute(query)
     }
 
-    private func show(_ iceTime: IceTime, noData: Bool) {
+    private func show(_ iceTime: IceTime, noData: Bool, for request: Int) {
         DispatchQueue.main.async {
+            guard request == self.request else { return }
             self.iceTime = iceTime
             self.noData = noData
             self.problem = nil
@@ -122,8 +129,9 @@ final class WorkoutsModel: ObservableObject {
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(for request: Int, _ message: String) {
         DispatchQueue.main.async {
+            guard request == self.request else { return }
             self.problem = message
         }
     }

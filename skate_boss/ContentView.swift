@@ -10,17 +10,32 @@ import SwiftUI
 struct ContentView: View {
     @Environment(\.scenePhase) var scenePhase
     @StateObject private var workoutsModel = WorkoutsModel()
-    @StateObject private var sharpenings = Sharpenings()
+    @StateObject private var locker = Locker()
     @State private var panel: Panel?
     @State private var confirmingJustSharpened = false
+    @State private var askingWorn = false
+    // the pair on the screen; nil for the one being worn
+    @State private var shown: UUID?
 
     private enum Panel: Identifiable {
-        case history, pickDate
+        case skates, history, pickDate, wear
         var id: Self { self }
     }
 
+    // what's counted on this screen; a change of skates counts again
+    private struct Counted: Equatable {
+        let since: Date?
+        let pair: UUID
+        let worn: Worn
+    }
+    private var counted: Counted { Counted(since: lastDate, pair: pair.id, worn: locker.worn) }
+
+    // the skates on the screen, which may not be the ones being worn
+    private var pair: SkatePair { shown.flatMap(locker.pair) ?? locker.current }
+    private var hasOthers: Bool { locker.pairs.count > 1 }
+
     // when the skates were last sharpened; nil until it's first set
-    private var lastDate: Date? { sharpenings.latest?.date }
+    private var lastDate: Date? { pair.latest?.date }
 
     var sourceText: String {
         let iceTime = workoutsModel.iceTime
@@ -32,16 +47,44 @@ struct ContentView: View {
         return source + " \(which) no shift times, so half the workout is counted."
     }
 
+    private func count() {
+        let counted = counted
+        workoutsModel.getWorkouts(since: counted.since) { counted.worn.skates($0, in: counted.pair) }
+    }
+
+    private func load(since date: Date) async -> [Skate]? {
+        let counted = counted
+        return await workoutsModel.skates(since: date).map { counted.worn.skates($0, in: counted.pair) }
+    }
+
+    // on a day with skating, whether it was before or after has to be asked
+    private func wearToday() {
+        let today = Calendar.current.startOfDay(for: Date())
+        let pair = pair.id
+        Task { @MainActor in
+            if let skates = await workoutsModel.skates(since: today), !skates.isEmpty {
+                panel = .wear
+            }
+            else {
+                locker.wear(pair, since: today)
+            }
+        }
+    }
+
+    private func showAdded() {
+        shown = locker.pairs.last?.id
+    }
+
     func justSharpened() {
         // a second tap on the same day, with no skating in between, is the same sharpening
-        if let last = sharpenings.latest, Calendar.current.isDateInToday(last.date), workoutsModel.iceTime.sessions == 0 {
+        if let last = pair.latest, Calendar.current.isDateInToday(last.date), workoutsModel.iceTime.sessions == 0 {
             var again = last
             again.date = Date()
-            sharpenings.replace(last, with: again)
+            locker.replace(last, with: again, in: pair.id)
         }
         else {
             // most people stay with one hollow; it can be changed in the history
-            sharpenings.add(Sharpening(date: Date(), hollow: sharpenings.latest?.hollow))
+            locker.add(Sharpening(date: Date(), hollow: pair.latest?.hollow), to: pair.id)
         }
     }
 
@@ -55,22 +98,33 @@ struct ContentView: View {
         }
         .onChange(of: scenePhase) { newPhase in
             if (newPhase == .active) {
-                workoutsModel.getWorkouts(since: lastDate)
+                count()
             }
         }
-        .onChange(of: lastDate) { latest in
-            workoutsModel.getWorkouts(since: latest)
+        .onChange(of: counted) { _ in
+            count()
         }
         .sheet(item: $panel) { panel in
             switch panel {
+            case .skates:
+                SkatesPanel(workoutsModel: workoutsModel, locker: locker, added: showAdded)
             case .history:
-                HistoryPanel(workoutsModel: workoutsModel, sharpenings: sharpenings)
+                HistoryPanel(workoutsModel: workoutsModel, locker: locker, pairID: pair.id, added: showAdded)
+            case .wear:
+                WearPanel(workoutsModel: workoutsModel, locker: locker, pair: pair)
             case .pickDate:
-                SharpenDatePanel(workoutsModel: workoutsModel, editing: nil, others: sharpenings.all,
-                                 save: sharpenings.add)
+                SharpenDatePanel(load: load, editing: nil, others: pair.sharpenings,
+                                 save: { locker.add($0, to: pair.id) })
             }
         }
-        .alert("Were your skates just sharpened?", isPresented: $confirmingJustSharpened) {
+        .alert("When did you start wearing “\(pair.name)”?", isPresented: $askingWorn) {
+            Button("Today") { wearToday() }
+            Button("Pick a Date") { panel = .wear }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Ice time from then on counts toward them.")
+        }
+        .alert(hasOthers ? "Were “\(pair.name)” just sharpened?" : "Were your skates just sharpened?", isPresented: $confirmingJustSharpened) {
             Button("Yes, Just Now") { justSharpened() }
             Button("Earlier, Pick a Date") { panel = .pickDate }
             Button("Cancel", role: .cancel) { }
@@ -81,13 +135,35 @@ struct ContentView: View {
         }
     }
 
+    // Tap the name to see another pair
+    private var pairMenu: some View {
+        Menu {
+            Picker("Skates", selection: Binding(get: { pair.id }, set: { shown = $0 })) {
+                ForEach(locker.pairs) { Text($0.name).tag($0.id) }
+            }
+            Button("Edit Skates") { panel = .skates }
+        } label: {
+            HStack(spacing: 4) {
+                Text(pair.name)
+                Image(systemName: "chevron.down")
+                    .font(.footnote.bold())
+                    .accessibilityHidden(true)
+            }
+            .font(.title3)
+        }
+        .accessibilityHint("Shows another pair")
+    }
+
     var content: some View {
         VStack {
             Text("Skate Boss")
                 .font(.largeTitle)
                 .bold()
+            if hasOthers {
+                pairMenu
+            }
             IceRing(fraction: lastDate == nil || !workoutsModel.initialized
-                    ? 0 : sharpenings.goal.fraction(workoutsModel.iceTime))
+                    ? 0 : pair.goal.fraction(workoutsModel.iceTime))
                 .frame(width: 150, height: 150)
                 .padding()
             if !workoutsModel.initialized {
@@ -109,9 +185,9 @@ struct ContentView: View {
                         .bold()
                     Text("on the ice in \(workoutsModel.iceTime.sessionsText)")
                         .font(.title3)
-                    Text(sharpenings.goal.text(workoutsModel.iceTime))
+                    Text(pair.goal.text(workoutsModel.iceTime))
                         .font(.title3.weight(.semibold))
-                        .foregroundColor(sharpenings.goal.isReached(workoutsModel.iceTime) ? .red : .secondary)
+                        .foregroundColor(pair.goal.isReached(workoutsModel.iceTime) ? .red : .secondary)
                         .padding(.top, 2)
 
                     Text(sharpenedText(lastDate))
@@ -142,6 +218,14 @@ struct ContentView: View {
                     panel = lastDate == nil ? .pickDate : .history
                 }
                 .padding(.top, 12)
+
+                if pair.id != locker.worn.current {
+                    Text("You're wearing “\(locker.current.name)” now.")
+                        .foregroundColor(.secondary)
+                        .padding(.top, 20)
+                    Button("I'm Wearing These Now") { askingWorn = true }
+                        .padding(.top, 2)
+                }
 
                 Text(sourceText)
                     .font(.footnote)
@@ -196,7 +280,8 @@ struct IceRing: View {
 // A month calendar, what the count would be, and the details of the sharpening. No time of day: it only matters on a day
 // with skating, and then the question is whether the sharpening came before or after.
 struct SharpenDatePanel: View {
-    @ObservedObject var workoutsModel: WorkoutsModel
+    // the pair's skates since a date; nil if Health can't say
+    let load: (Date) async -> [Skate]?
     // the sharpening being changed; nil for a new one
     let editing: Sharpening?
     // the rest of the sharpenings
@@ -209,7 +294,6 @@ struct SharpenDatePanel: View {
     @State private var picked: Int?
     @State private var hollow: Int?
     @State private var hollowTouched = false
-    @State private var newSkates: Bool
     @State private var note: String
     @FocusState private var typingNote: Bool
     // the skates since the start of a day; nil skates if Health couldn't say
@@ -217,8 +301,8 @@ struct SharpenDatePanel: View {
     // no sharpening in the future
     private let latest: Date
 
-    init(workoutsModel: WorkoutsModel, editing: Sharpening?, others: [Sharpening], save: @escaping (Sharpening) -> Void) {
-        self.workoutsModel = workoutsModel
+    init(load: @escaping (Date) async -> [Skate]?, editing: Sharpening?, others: [Sharpening], save: @escaping (Sharpening) -> Void) {
+        self.load = load
         self.editing = editing
         self.others = others
         self.save = save
@@ -226,7 +310,6 @@ struct SharpenDatePanel: View {
         latest = now
         _date = State(initialValue: min(editing?.date ?? now, now))
         _hollow = State(initialValue: editing?.hollow)
-        _newSkates = State(initialValue: editing?.newSkates ?? false)
         _note = State(initialValue: editing?.note ?? "")
     }
 
@@ -313,7 +396,6 @@ struct SharpenDatePanel: View {
                                 Text(Sharpening.hollowText(hollow)).tag(Int?.some(hollow))
                             }
                         }
-                        Toggle("New skates", isOn: $newSkates)
                         TextField("Note, such as the shop or a profile", text: $note)
                             .focused($typingNote)
                             .submitLabel(.done)
@@ -335,7 +417,7 @@ struct SharpenDatePanel: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        save(Sharpening(date: sharpened, hollow: shownHollow, newSkates: newSkates,
+                        save(Sharpening(date: sharpened, hollow: shownHollow,
                                         note: note.trimmingCharacters(in: .whitespacesAndNewlines)))
                         dismiss()
                     }
@@ -345,7 +427,7 @@ struct SharpenDatePanel: View {
             .onChange(of: day) { _ in picked = nil }
             .task(id: day) {
                 let day = day
-                let skates = await workoutsModel.skates(since: day)
+                let skates = await load(day)
                 // another day may have been picked meanwhile
                 if !Task.isCancelled {
                     loaded = (day, skates)

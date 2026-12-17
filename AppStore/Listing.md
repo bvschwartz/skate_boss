@@ -33,6 +33,7 @@ Tell it when your skates were last sharpened. It adds up the hockey workouts in 
 • Just sharpened? Tap a button and the count starts again
 • A ring that fills as you get close to your next sharpening
 • A history of your sharpenings, with the hollow, your notes and how much ice time each one lasted
+• More than one pair? Each has its own ice time and sharpenings
 • No account, no ads, no tracking
 
 Skate Boss reads your workouts from Apple Health, with your permission. They stay on your iPhone, and it never changes your Health data.

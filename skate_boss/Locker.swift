@@ -1,0 +1,460 @@
+//
+//  Locker.swift
+//  skate_boss
+//
+//  The skater's pairs of skates, and which pair was worn when.
+//
+
+import SwiftUI
+
+struct SkatePair: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    // hours on the ice between sharpenings
+    var goalHours = SharpeningGoal.standardHours
+    // newest first
+    var sharpenings: [Sharpening] = []
+
+    static let standardName = "My skates"
+
+    var latest: Sharpening? { sharpenings.first }
+    var goal: SharpeningGoal { SharpeningGoal(hours: goalHours) }
+}
+
+// Which pair was worn when. Health doesn't know, so each change of skates is kept here.
+struct Worn: Codable, Equatable {
+    struct Change: Codable, Equatable {
+        let pair: UUID
+        let since: Date
+    }
+    // oldest first; the first one goes back forever
+    private(set) var changes: [Change]
+
+    init(_ pair: UUID) {
+        changes = [Change(pair: pair, since: .distantPast)]
+    }
+
+    var current: UUID { changes[changes.count - 1].pair }
+
+    // From this date until now, whatever was said about that time before
+    mutating func wear(_ pair: UUID, since date: Date) {
+        changes.removeAll { $0.since >= date && $0.since != .distantPast }
+        if current != pair {
+            changes.append(Change(pair: pair, since: date))
+        }
+    }
+
+    // when the current pair was put on; nil if it was never any other
+    var currentSince: Date? { changes.count > 1 ? changes[changes.count - 1].since : nil }
+
+    // The current pair was put on another day than it says
+    mutating func moveCurrent(to date: Date) {
+        guard changes.count > 1 else { return }
+        let pair = current
+        changes.removeLast()
+        wear(pair, since: date)
+    }
+
+    func pair(at date: Date) -> UUID {
+        (changes.last { $0.since <= date } ?? changes[0]).pair
+    }
+
+    func skates(_ skates: [Skate], in pair: UUID) -> [Skate] {
+        skates.filter { self.pair(at: $0.start) == pair }
+    }
+}
+
+// All the pairs. Ice time isn't saved: it always comes from Health.
+final class Locker: ObservableObject {
+    private struct Contents: Codable, Equatable {
+        var pairs: [SkatePair]
+        var worn: Worn
+    }
+    @Published private var contents: Contents {
+        didSet { save() }
+    }
+
+    private let defaults: UserDefaults
+    private static let key = "locker"
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.integer(forKey: "goalHours")
+        let goal = SharpeningGoal.range.contains(saved) ? saved : SharpeningGoal.standardHours
+        #if DEBUG
+        if WorkoutsModel.demo {
+            func sample(_ days: Int, _ hollow: Int, new: Bool = false, _ note: String = "") -> Sharpening {
+                Sharpening(date: Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date(),
+                           hollow: hollow, newSkates: new, note: note)
+            }
+            contents = Self.split([sample(24, 8), sample(58, 8), sample(59, 12, new: true, "Profiled"),
+                                   sample(90, 8), sample(126, 8)], goalHours: goal)
+            return
+        }
+        #endif
+        if let data = defaults.data(forKey: Self.key),
+           let saved = try? JSONDecoder().decode(Contents.self, from: data),
+           !saved.worn.changes.isEmpty, saved.pairs.contains(where: { $0.id == saved.worn.current }) {
+            contents = saved
+        }
+        else {
+            contents = Self.split(Self.oldLog(defaults), goalHours: goal)
+            save()
+        }
+    }
+
+    // from when there was one list of sharpenings, and before that only dates
+    private static func oldLog(_ defaults: UserDefaults) -> [Sharpening] {
+        if let data = defaults.data(forKey: "sharpeningLog"),
+           let saved = try? JSONDecoder().decode([Sharpening].self, from: data) {
+            return saved
+        }
+        if let dates = defaults.array(forKey: "sharpenings") as? [Date] {
+            return dates.map { Sharpening(date: $0) }
+        }
+        return (defaults.object(forKey: "savedDate") as? Date).map { [Sharpening(date: $0)] } ?? []
+    }
+
+    // A sharpening marked "New skates" starts another pair, worn from then on. The skates before
+    // the first mark are a pair too, even with no sharpenings.
+    private static func split(_ log: [Sharpening], goalHours: Int) -> Contents {
+        var pairs = [SkatePair(name: SkatePair.standardName, goalHours: goalHours)]
+        var worn = Worn(pairs[0].id)
+        for var sharpening in log.sorted(by: { $0.date < $1.date }) {
+            if sharpening.newSkates {
+                pairs.insert(SkatePair(name: "", goalHours: goalHours), at: 0)
+                worn.wear(pairs[0].id, since: sharpening.date)
+                sharpening.newSkates = false
+            }
+            pairs[0].sharpenings.insert(sharpening, at: 0)
+        }
+        if pairs.count > 1 {
+            for index in pairs.indices {
+                pairs[index].name = index == 0 ? "New skates" : index == 1 ? "Old skates" : "Old skates \(index)"
+            }
+        }
+        return Contents(pairs: pairs, worn: worn)
+    }
+
+    private func save() {
+        #if DEBUG
+        if WorkoutsModel.demo { return }
+        #endif
+        if let data = try? JSONEncoder().encode(contents) {
+            defaults.set(data, forKey: Self.key)
+        }
+    }
+
+    var pairs: [SkatePair] { contents.pairs }
+    var worn: Worn { contents.worn }
+    // the pair being worn
+    var current: SkatePair { pair(worn.current) ?? pairs[0] }
+
+    func pair(_ id: UUID) -> SkatePair? { pairs.first { $0.id == id } }
+
+    // a nil date is a pair that isn't worn yet
+    func add(_ pair: SkatePair, wornSince date: Date?) {
+        var new = contents
+        new.pairs.append(pair)
+        if let date = date {
+            new.worn.wear(pair.id, since: date)
+        }
+        contents = new
+    }
+
+    func wear(_ id: UUID, since date: Date) {
+        contents.worn.wear(id, since: date)
+    }
+
+    func moveCurrent(to date: Date) {
+        contents.worn.moveCurrent(to: date)
+    }
+
+    // Its changes of skates stay, so its ice time doesn't land on another pair
+    func delete(_ id: UUID) {
+        guard id != worn.current else { return }
+        contents.pairs.removeAll { $0.id == id }
+    }
+
+    func rename(_ id: UUID, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            change(id) { $0.name = name }
+        }
+    }
+
+    func setGoal(_ id: UUID, hours: Int) {
+        change(id) { $0.goalHours = hours }
+    }
+
+    func add(_ new: Sharpening, to id: UUID) {
+        change(id) { $0.sharpenings = $0.sharpenings.filter { $0.date != new.date } + [new] }
+    }
+
+    func replace(_ old: Sharpening, with new: Sharpening, in id: UUID) {
+        change(id) { $0.sharpenings = $0.sharpenings.filter { $0.date != old.date && $0.date != new.date } + [new] }
+    }
+
+    func delete(_ old: Sharpening, from id: UUID) {
+        change(id) { $0.sharpenings.removeAll { $0.date == old.date } }
+    }
+
+    private func change(_ id: UUID, _ edit: (inout SkatePair) -> Void) {
+        guard let index = pairs.firstIndex(where: { $0.id == id }) else { return }
+        var pair = pairs[index]
+        edit(&pair)
+        pair.sharpenings.sort { $0.date > $1.date }
+        contents.pairs[index] = pair
+    }
+}
+
+// The list of skates. Tap a pair for its sharpenings and name, swipe to delete it.
+struct SkatesPanel: View {
+    @ObservedObject var workoutsModel: WorkoutsModel
+    @ObservedObject var locker: Locker
+    // a pair was added
+    let added: () -> Void
+
+    private enum Panel: Identifiable {
+        case add
+        case history(UUID)
+        var id: String {
+            switch self {
+            case .add: return "add"
+            case .history(let id): return "history \(id)"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var panel: Panel?
+    @State private var deleting: SkatePair?
+    // all skates since the earliest of the last sharpenings; nil until they're read
+    @State private var skates: [Skate]?
+    @State private var failed = false
+
+    private var oldest: Date? { locker.pairs.compactMap { $0.latest?.date }.min() }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(locker.pairs) { pair in
+                        row(pair)
+                            .swipeActions(allowsFullSwipe: false) {
+                                if pair.id != locker.worn.current {
+                                    Button("Delete") { deleting = pair }
+                                        .tint(.red)
+                                }
+                            }
+                    }
+                } footer: {
+                    Text("Your ice time counts toward the pair you're wearing.")
+                }
+                Section {
+                    Button("Add Skates") { panel = .add }
+                }
+            }
+            .navigationTitle("Your Skates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .alert("Delete “\(deleting?.name ?? "")”?",
+                   isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { pair in
+                Button("Delete", role: .destructive) { locker.delete(pair.id) }
+                Button("Cancel", role: .cancel) { }
+            } message: { _ in
+                Text("Their sharpening history will be deleted too. Their ice time won't move to other skates.")
+            }
+            .sheet(item: $panel) { panel in
+                switch panel {
+                case .add:
+                    WearPanel(workoutsModel: workoutsModel, locker: locker, pair: nil) {
+                        dismiss()
+                        added()
+                    }
+                case .history(let id):
+                    HistoryPanel(workoutsModel: workoutsModel, locker: locker, pairID: id)
+                }
+            }
+            .task(id: oldest) {
+                guard let oldest = oldest else { return }
+                let found = await workoutsModel.skates(since: oldest)
+                if !Task.isCancelled {
+                    skates = found
+                    failed = found == nil
+                }
+            }
+        }
+    }
+
+    private func row(_ pair: SkatePair) -> some View {
+        Button { panel = .history(pair.id) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pair.name)
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                    Text(text(pair))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    if pair.id == locker.worn.current {
+                        Text("Wearing now")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.bold())
+                    .foregroundColor(Color(.tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func text(_ pair: SkatePair) -> String {
+        guard let last = pair.latest?.date else { return "No sharpenings yet" }
+        let when = sharpenedText(last)
+        guard let skates = skates else { return failed ? "Couldn't read your workouts" : when }
+        let iceTime = IceTime(skates: locker.worn.skates(skates, in: pair.id).filter { $0.start >= last })
+        return "\(iceTime.durationText), \(when.prefix(1).lowercased() + when.dropFirst())"
+    }
+}
+
+// The day a pair was put on. For a new pair, its name too.
+struct WearPanel: View {
+    @ObservedObject var workoutsModel: WorkoutsModel
+    @ObservedObject var locker: Locker
+    // nil to add one
+    let pair: SkatePair?
+    // the day to fix, when the pair is already the one being worn
+    var fixing: Date? = nil
+    var saved: () -> Void = { }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var otherName = ""
+    @State private var wearing = true
+    @State private var date = Date()
+    // before or after skating, once it's tapped (see SharpenDay)
+    @State private var picked: Int?
+    // the skates since the start of a day; nil skates if Health couldn't say
+    @State private var loaded: (day: Date, skates: [Skate]?)?
+    @State private var latest = Date()
+
+    private var day: Date { Calendar.current.startOfDay(for: date) }
+    private var isLoaded: Bool { loaded?.day == day }
+    private var skates: [Skate]? { isLoaded ? loaded?.skates : nil }
+    private var wearDay: SharpenDay { SharpenDay(day: day, skates: skates ?? []) }
+    private var since: Date { wearDay.date(for: choice) }
+    // before skating, unless the day being fixed says otherwise
+    private var choice: Int {
+        picked ?? fixing.flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? wearDay.choice(for: $0) : nil } ?? 0
+    }
+    // the first pair never needed a name until now
+    private var namesOther: Bool { pair == nil && locker.pairs.count == 1 }
+
+    private var canSave: Bool {
+        (pair != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (!wearing || isLoaded)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if pair == nil {
+                    Section("Name") {
+                        TextField("Such as New skates", text: $name)
+                    }
+                    if namesOther {
+                        Section("Name of the skates you already have here") {
+                            TextField(locker.current.name, text: $otherName)
+                        }
+                    }
+                    Section {
+                        Toggle("I'm wearing the added skates now", isOn: $wearing)
+                    }
+                }
+                if wearing {
+                    Section("Wearing them since") {
+                        DatePicker("Day", selection: $date, in: ...latest, displayedComponents: .date)
+                            .datePickerStyle(.graphical)
+                    }
+                    if !wearDay.skates.isEmpty {
+                        Section {
+                            Picker("Changed skates", selection: Binding(get: { choice }, set: { picked = $0 })) {
+                                ForEach(0...wearDay.skates.count, id: \.self) { choice in
+                                    Text(wearDay.label(for: choice)).tag(choice)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                        } header: {
+                            Text("You skated that day. Did you change skates:")
+                                .textCase(nil)
+                        }
+                    }
+                    Section {
+                        if let skates = skates {
+                            let iceTime = IceTime(skates: skates.filter { $0.start >= since })
+                            LabeledContent(iceTime.sessionsText, value: iceTime.durationText)
+                        }
+                        else {
+                            Text(isLoaded ? "Couldn't read your workouts" : "Counting…")
+                                .foregroundColor(.secondary)
+                        }
+                    } header: {
+                        Text("Since then")
+                    } footer: {
+                        Text("This counts toward \(pair.map { "“\($0.name)”" } ?? "the added skates").")
+                    }
+                }
+            }
+            .navigationTitle(pair?.name ?? "Add Skates")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(!canSave)
+                }
+            }
+            .onChange(of: day) { _ in picked = nil }
+            .onAppear { date = fixing ?? date }
+            .task(id: day) {
+                let day = day
+                let skates = await workoutsModel.skates(since: day)
+                // another day may have been picked meanwhile
+                if !Task.isCancelled {
+                    loaded = (day, skates)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        if fixing != nil {
+            locker.moveCurrent(to: since)
+        }
+        else if let pair = pair {
+            locker.wear(pair.id, since: since)
+        }
+        else {
+            if namesOther {
+                locker.rename(locker.current.id, otherName)
+            }
+            locker.add(SkatePair(name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 goalHours: locker.current.goalHours),
+                       wornSince: wearing ? since : nil)
+        }
+        dismiss()
+        saved()
+    }
+}
