@@ -44,15 +44,24 @@ struct Worn: Codable, Equatable {
         }
     }
 
-    // when the current pair was put on; nil if it was never any other
-    var currentSince: Date? { changes.count > 1 ? changes[changes.count - 1].since : nil }
+    // the last time this pair was put on; nil if it never was, or always worn
+    func lastChange(to pair: UUID) -> Int? {
+        changes.lastIndex { $0.pair == pair && $0.since != .distantPast }
+    }
 
-    // The current pair was put on another day than it says
-    mutating func moveCurrent(to date: Date) {
-        guard changes.count > 1 else { return }
-        let pair = current
-        changes.removeLast()
+    // when the pair after this change was put on; nil if there's none
+    func end(of index: Int) -> Date? {
+        index + 1 < changes.count ? changes[index + 1].since : nil
+    }
+
+    // A pair was put on another day than it says. The next change stays.
+    mutating func move(_ index: Int, to date: Date) {
+        guard changes.indices.contains(index), changes[index].since != .distantPast, date < end(of: index) ?? .distantFuture else { return }
+        let later = changes[(index + 1)...]
+        let pair = changes[index].pair
+        changes.removeSubrange(index...)
         wear(pair, since: date)
+        changes += later
     }
 
     func pair(at date: Date) -> UUID {
@@ -166,8 +175,8 @@ final class Locker: ObservableObject {
         contents.worn.wear(id, since: date)
     }
 
-    func moveCurrent(to date: Date) {
-        contents.worn.moveCurrent(to: date)
+    func moveChange(_ index: Int, to date: Date) {
+        contents.worn.move(index, to: date)
     }
 
     // Its changes of skates stay, so its ice time doesn't land on another pair
@@ -333,8 +342,8 @@ struct WearPanel: View {
     @ObservedObject var locker: Locker
     // nil to add one
     let pair: SkatePair?
-    // the day to fix, when the pair is already the one being worn
-    var fixing: Date? = nil
+    // the change of skates to fix (see Worn); nil for one that's new
+    var fixing: Int? = nil
     var saved: () -> Void = { }
 
     @Environment(\.dismiss) private var dismiss
@@ -353,15 +362,18 @@ struct WearPanel: View {
     private var skates: [Skate]? { isLoaded ? loaded?.skates : nil }
     private var wearDay: SharpenDay { SharpenDay(day: day, skates: skates ?? []) }
     private var since: Date { wearDay.date(for: choice) }
+    private var fixingDate: Date? { fixing.map { locker.worn.changes[$0].since } }
+    // when the next pair was put on, for an earlier change
+    private var end: Date? { fixing.flatMap(locker.worn.end) }
     // before skating, unless the day being fixed says otherwise
     private var choice: Int {
-        picked ?? fixing.flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? wearDay.choice(for: $0) : nil } ?? 0
+        picked ?? fixingDate.flatMap { Calendar.current.isDate($0, inSameDayAs: date) ? wearDay.choice(for: $0) : nil } ?? 0
     }
     // the first pair never needed a name until now
     private var namesOther: Bool { pair == nil && locker.pairs.count == 1 }
 
     private var canSave: Bool {
-        (pair != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (!wearing || isLoaded)
+        (pair != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && (!wearing || isLoaded && since < end ?? .distantFuture)
     }
 
     var body: some View {
@@ -381,7 +393,7 @@ struct WearPanel: View {
                     }
                 }
                 if wearing {
-                    Section("Wearing them since") {
+                    Section(end == nil ? "Wearing them since" : "Started wearing them") {
                         DatePicker("Day", selection: $date, in: ...latest, displayedComponents: .date)
                             .datePickerStyle(.graphical)
                     }
@@ -401,7 +413,7 @@ struct WearPanel: View {
                     }
                     Section {
                         if let skates = skates {
-                            let iceTime = IceTime(skates: skates.filter { $0.start >= since })
+                            let iceTime = IceTime(skates: skates.filter { $0.start >= since && $0.start < end ?? .distantFuture })
                             LabeledContent(iceTime.sessionsText, value: iceTime.durationText)
                         }
                         else {
@@ -409,7 +421,7 @@ struct WearPanel: View {
                                 .foregroundColor(.secondary)
                         }
                     } header: {
-                        Text("Since then")
+                        Text(end.map { "Until you changed, \(sharpeningDateText($0))" } ?? "Since then")
                     } footer: {
                         Text("This counts toward \(pair.map { "“\($0.name)”" } ?? "the added skates").")
                     }
@@ -427,7 +439,12 @@ struct WearPanel: View {
                 }
             }
             .onChange(of: day) { _ in picked = nil }
-            .onAppear { date = fixing ?? date }
+            .onAppear {
+                if let end = end {
+                    latest = min(latest, end.addingTimeInterval(-1))
+                }
+                date = min(fixingDate ?? date, latest)
+            }
             .task(id: day) {
                 let day = day
                 let skates = await workoutsModel.skates(since: day)
@@ -440,8 +457,8 @@ struct WearPanel: View {
     }
 
     private func save() {
-        if fixing != nil {
-            locker.moveCurrent(to: since)
+        if let fixing = fixing {
+            locker.moveChange(fixing, to: since)
         }
         else if let pair = pair {
             locker.wear(pair.id, since: since)

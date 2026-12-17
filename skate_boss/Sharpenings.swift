@@ -46,7 +46,8 @@ extension Sharpening {
     }
 }
 
-// The list of sharpenings of one pair. Tap one to fix its date, swipe to delete it, + to add an old one.
+// The list of sharpenings of one pair. Only for looking, until Edit is tapped: then tap one to fix it,
+// swipe to delete it, + to add an old one.
 struct HistoryPanel: View {
     @ObservedObject var workoutsModel: WorkoutsModel
     @ObservedObject var locker: Locker
@@ -66,7 +67,9 @@ struct HistoryPanel: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @State private var unlocked = false
     @State private var editing: Editing?
+    @State private var deleting: Sharpening?
     @State private var addingSkates = false
     @State private var fixingWorn = false
     // nil until it's typed
@@ -81,6 +84,8 @@ struct HistoryPanel: View {
     private var goalHours: Binding<Int> {
         Binding(get: { pair.goalHours }, set: { locker.setGoal(pairID, hours: $0) })
     }
+
+    private var goalText: String { "\(pair.goalHours) \(pair.goalHours == 1 ? "hour" : "hours")" }
 
     private func load(since date: Date) async -> [Skate]? {
         await workoutsModel.skates(since: date).map { locker.worn.skates($0, in: pairID) }
@@ -99,30 +104,20 @@ struct HistoryPanel: View {
     var body: some View {
         NavigationStack {
             List {
-                if hasOthers {
+                if unlocked && hasOthers {
                     Section("Name") {
                         TextField(pair.name, text: Binding(get: { name ?? pair.name },
                                                            set: { name = $0; locker.rename(pairID, $0) }))
                     }
-                    if pairID == locker.worn.current, let since = locker.worn.currentSince {
-                        Section {
-                            Button { fixingWorn = true } label: {
-                                HStack {
-                                    LabeledContent("Wearing them since", value: sharpeningDateText(since))
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.bold())
-                                        .foregroundColor(Color(.tertiaryLabel))
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .foregroundColor(.primary)
-                        }
-                    }
                 }
                 Section {
-                    Stepper("Sharpen after about \(pair.goalHours) \(pair.goalHours == 1 ? "hour" : "hours")",
-                            value: goalHours, in: SharpeningGoal.range)
-                    if skates != nil, let usual = usualHours, usual != pair.goalHours {
+                    if unlocked {
+                        Stepper("Sharpen after about \(goalText)", value: goalHours, in: SharpeningGoal.range)
+                    }
+                    else {
+                        LabeledContent("Sharpen after about", value: goalText)
+                    }
+                    if unlocked, skates != nil, let usual = usualHours, usual != pair.goalHours {
                         Button("Use your usual, \(usual) \(usual == 1 ? "hour" : "hours")") { locker.setGoal(pairID, hours: usual) }
                     }
                 } footer: {
@@ -140,16 +135,28 @@ struct HistoryPanel: View {
                     }
                 } footer: {
                     if pair.sharpenings.isEmpty {
-                        Text("No sharpenings yet. Tap + to add one.")
+                        Text("No sharpenings yet. Tap \(unlocked ? "+" : "Edit, then +,") to add one.")
                     }
-                    else if skates != nil && SharpeningSpan.usual(spans) == nil {
+                    else if unlocked && skates != nil && SharpeningSpan.usual(spans) == nil {
                         Text("Know when they were sharpened before? Tap + to add it. After a few, you'll see how long you usually go.")
                     }
                 }
                 // with more than one, they're added in the list of skates
-                if !hasOthers {
+                if unlocked && !hasOthers {
                     Section {
                         Button("Add Another Pair of Skates") { addingSkates = true }
+                    }
+                }
+                // rarely needed, so it's last
+                if unlocked, hasOthers, let change = locker.worn.lastChange(to: pairID) {
+                    Section {
+                        Button { fixingWorn = true } label: {
+                            HStack {
+                                LabeledContent("Started wearing them", value: sharpeningDateText(locker.worn.changes[change].since))
+                                chevron
+                            }
+                        }
+                        .foregroundColor(.primary)
                     }
                 }
             }
@@ -157,12 +164,24 @@ struct HistoryPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { editing = .new } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add a sharpening")
+                    if unlocked {
+                        Button { editing = .new } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("Add a sharpening")
+                    }
+                    else {
+                        Button("Close") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(unlocked ? "Done" : "Edit") { withAnimation { unlocked.toggle() } }
                 }
+            }
+            .alert("Delete this sharpening?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                   presenting: deleting) { old in
+                Button("Delete", role: .destructive) { locker.delete(old, from: pairID) }
+                Button("Cancel", role: .cancel) { }
+            } message: { old in
+                Text(old.title)
             }
             .sheet(item: $editing) { editing in
                 switch editing {
@@ -182,7 +201,7 @@ struct HistoryPanel: View {
                 }
             }
             .sheet(isPresented: $fixingWorn) {
-                WearPanel(workoutsModel: workoutsModel, locker: locker, pair: pair, fixing: locker.worn.currentSince)
+                WearPanel(workoutsModel: workoutsModel, locker: locker, pair: pair, fixing: locker.worn.lastChange(to: pairID))
             }
             .task(id: pair.sharpenings.last?.date) {
                 guard let oldest = pair.sharpenings.last?.date else { return }
@@ -197,11 +216,24 @@ struct HistoryPanel: View {
 
     private func rows(_ spans: [SharpeningSpan]) -> some View {
         ForEach(spans) { span in
-            Button { editing = .existing(span.sharpening) } label: { row(span) }
-                .swipeActions(allowsFullSwipe: false) {
-                    Button("Delete", role: .destructive) { locker.delete(span.sharpening, from: pairID) }
-                }
+            if unlocked {
+                Button { editing = .existing(span.sharpening) } label: { row(span) }
+                    .swipeActions(allowsFullSwipe: false) {
+                        Button("Delete") { deleting = span.sharpening }
+                            .tint(.red)
+                    }
+            }
+            else {
+                row(span)
+            }
         }
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.footnote.bold())
+            .foregroundColor(Color(.tertiaryLabel))
+            .accessibilityHidden(true)
     }
 
     private func row(_ span: SharpeningSpan) -> some View {
@@ -220,10 +252,9 @@ struct HistoryPanel: View {
                 }
             }
             Spacer()
-            Image(systemName: "chevron.right")
-                .font(.footnote.bold())
-                .foregroundColor(Color(.tertiaryLabel))
-                .accessibilityHidden(true)
+            if unlocked {
+                chevron
+            }
         }
         .contentShape(Rectangle())
     }
