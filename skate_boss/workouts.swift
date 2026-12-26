@@ -18,13 +18,21 @@ final class WorkoutsModel: ObservableObject {
     private let healthStore = HKHealthStore()
 
     #if DEBUG
-    // sample skates for App Store screenshots: one every 1.7 days, 25 minutes of ice each
+    // sample skates for App Store screenshots: evening games, and mornings on weekends
     static let demo = ProcessInfo.processInfo.arguments.contains("-demo")
-    private func demoSkates(since: Date?) -> [Skate] {
-        (0..<80).map { Date().addingTimeInterval(-86400 * (0.5 + 1.7 * Double($0))) }
-            .filter { $0 >= since ?? .distantPast }
-            .map { Skate(start: $0, end: $0.addingTimeInterval(67 * 60), duration: 67 * 60,
-                         metadata: ["ShiftTimeIceSeconds": 25 * 60]) }
+    static func demoSkates(since: Date?) -> [Skate] {
+        let calendar = Calendar.current
+        let iceMinutes = [24, 31, 27, 22, 29, 18, 26, 33]
+        let evenings = [(19, 15), (20, 30), (21, 45), (18, 40)]
+        return (0..<80).compactMap { i -> Skate? in
+            guard let day = calendar.date(byAdding: .day, value: -(1 + i * 17 / 10), to: Date()) else { return nil }
+            let (hour, minute) = calendar.isDateInWeekend(day) ? (9, 10) : evenings[i % evenings.count]
+            guard let start = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) else { return nil }
+            let length = TimeInterval((62 + i % 4 * 5) * 60)
+            return Skate(start: start, end: start.addingTimeInterval(length), duration: length,
+                         metadata: ["ShiftTimeIceSeconds": iceMinutes[i % iceMinutes.count] * 60])
+        }
+        .filter { $0.start >= since ?? .distantPast }
     }
     #endif
 
@@ -37,7 +45,7 @@ final class WorkoutsModel: ObservableObject {
         let request = request
         #if DEBUG
         if Self.demo {
-            show(IceTime(skates: counting(demoSkates(since: since))), noData: false, for: request)
+            show(IceTime(skates: counting(Self.demoSkates(since: since))), noData: false, for: request)
             return
         }
         #endif
@@ -79,7 +87,7 @@ final class WorkoutsModel: ObservableObject {
     // The skates since another date, without changing what's shown; nil if Health can't say
     func skates(since: Date) async -> [Skate]? {
         #if DEBUG
-        if Self.demo { return demoSkates(since: since) }
+        if Self.demo { return Self.demoSkates(since: since) }
         #endif
         return await withCheckedContinuation { continuation in
             queryHockey(since: since) { continuation.resume(returning: $0) }

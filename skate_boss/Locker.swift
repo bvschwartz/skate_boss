@@ -128,8 +128,10 @@ final class Locker: ObservableObject {
                 Sharpening(date: Calendar.current.date(byAdding: .day, value: -days, to: Date()) ?? Date(),
                            hollow: hollow, newSkates: new, note: note)
             }
-            contents = Self.split([sample(24, 8), sample(58, 8), sample(59, 12, new: true, "Profiled"),
-                                   sample(90, 8), sample(126, 8)], goalHours: goal)
+            contents = Self.split([sample(24, 8), sample(47, 8), sample(75, 8, "Nick on the left blade"),
+                                   sample(103, 12, new: true, "Profiled"), sample(130, 8)], goalHours: goal)
+            // one skate back on the old pair
+            contents.worn.set(WorkoutsModel.demoSkates(since: nil)[3], to: contents.pairs[1].id)
             return
         }
         #endif

@@ -57,8 +57,9 @@ hockey,skates,blade,sharpen,edge,hollow,rink,player,goalie,workout,tracker,hours
 
 ## Screenshots
 
-`Screenshots/`, 1320×2868, from the iPhone 18 Pro Max simulator: a Debug build
-launched with `-demo`, which shows sample numbers (not in Release builds).
+`Screenshots/`, 1320×2868, in this order: the main screen, sharpening history, All Sessions, and the
+main screen in dark mode. From the iPhone 18 Pro Max simulator: a Debug build launched with `-demo`,
+which shows sample skates (not in Release builds). Saved without transparency.
 
 ## App Review — notes for the reviewer (4000)
 
@@ -69,6 +70,6 @@ HEALTHKIT: the app asks to read workouts, and uses them only to show this total 
 
 TO TRY IT: without any workouts in Health, the app shows "No hockey workouts found." To add one:
 1. In the Health app, find Workouts, tap Add Data, choose Hockey, and set a start and end time in the past few days.
-2. Open Skate Boss and allow it to read workouts.
+2. Open Skate Boss and allow it to read workouts. If asked how much data to share, choose all recorded data.
 3. Tap Pick a Date, choose a day before that workout, and tap Save. The app shows the hours and the number of sessions since then.
 <!-- /field -->
